@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.spytube.app.ui.theme.rememberReducedMotion
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -26,15 +28,24 @@ import kotlin.math.sin
 // ─── Shared gyro angle via CompositionLocal ──────────────────────────
 
 /** Shared gyro angle — provide once at root (MainActivity). */
-val LocalGyroAngle = compositionLocalOf { 0f }
+val LocalGyroAngle = compositionLocalOf { -45f }
 
+internal fun unwrapShortestAngleDelta(currentUnwrappedDeg: Float, measuredDeg: Float): Float {
+    var delta = (measuredDeg - currentUnwrappedDeg) % 360f
+    if (delta > 180f) delta -= 360f
+    if (delta < -180f) delta += 360f
+    return delta
+}
 
 @Composable
 fun rememberGyroAngle(): Float {
     val context = LocalContext.current
-    var rawAngle by remember { mutableFloatStateOf(0f) }
+    val reducedMotion = rememberReducedMotion()
+    var unwrappedAngle by remember { mutableFloatStateOf(-45f) } // Studio top-left 135° light default
 
-    DisposableEffect(context) {
+    DisposableEffect(context, reducedMotion) {
+        if (reducedMotion) return@DisposableEffect onDispose {}
+
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
@@ -42,7 +53,14 @@ fun rememberGyroAngle(): Float {
             override fun onSensorChanged(event: SensorEvent) {
                 val x = event.values[0]
                 val y = event.values[1]
-                rawAngle = Math.toDegrees(atan2(y.toDouble(), x.toDouble())).toFloat()
+                // Ignore flat-table sensor noise when lateral tilt magnitude is near zero
+                if (x * x + y * y < 0.35f) return
+                val measured = Math.toDegrees(atan2(y.toDouble(), x.toDouble())).toFloat()
+                // Shortest-path angular delta prevents +180° <-> -180° full-circle spin glitch
+                val delta = unwrapShortestAngleDelta(unwrappedAngle, measured)
+                if (abs(delta) >= 1.5f) {
+                    unwrappedAngle += delta
+                }
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
@@ -56,8 +74,10 @@ fun rememberGyroAngle(): Float {
         }
     }
 
+    if (reducedMotion) return -45f
+
     val smoothAngle by animateFloatAsState(
-        targetValue = rawAngle,
+        targetValue = unwrappedAngle,
         animationSpec = tween(durationMillis = 150),
         label = "gyroAngle"
     )

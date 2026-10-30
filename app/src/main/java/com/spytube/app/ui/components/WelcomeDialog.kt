@@ -2,163 +2,171 @@ package com.spytube.app.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import com.spytube.app.R
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.kyant.backdrop.Backdrop
+import com.spytube.app.R
+import com.spytube.app.ui.theme.Black
+import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.White
 
 @Composable
 fun WelcomeDialogOverlay(
-    backdrop: com.kyant.backdrop.Backdrop,
+    backdrop: Backdrop,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
 
-    // Dimmed background overlay covering the entire screen
+    // System Back dismisses the welcome modal cleanly
+    BackHandler(onBack = onDismiss)
+
+    // Scrim overlay that blocks pass-through touches and dismisses on outside tap
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(100f) // Ensure it draws over navbar
-            .background(Color.Black.copy(alpha = 0.35f))
-            .clickable(enabled = false) {} // Intercept clicks so they don't pass through
+            .zIndex(100f)
+            .background(Black.copy(alpha = 0.62f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
     ) {
-        // Centered Glass Modal
+        // Centered Glass Modal (consumes inner taps so tapping card doesn't dismiss)
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.85f)
+                .fillMaxWidth(0.88f)
                 .safeGlass(
                     backdrop = backdrop,
-                    shape = RoundedCornerShape(24.dp),
-                    surfaceColor = Color(0xFF1E1E2A).copy(alpha = 0.65f)
+                    shape = SpyTubeRadius.xl,
+                    material = GlassMaterial.Sheet
                 )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x60FFFFFF), Color(0x10FFFFFF))
-                    ),
-                    shape = RoundedCornerShape(24.dp)
-                )
-                .clip(RoundedCornerShape(24.dp))
-                .padding(24.dp)
+                .clip(SpyTubeRadius.xl)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+                .padding(SpyTubeSpacing.xl)
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Welcome to SPYTube!",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "Welcome to SPYTube",
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleLarge,
                     textAlign = TextAlign.Center
                 )
-                
-                Spacer(modifier = Modifier.height(12.dp))
-                
+
+                Spacer(modifier = Modifier.height(SpyTubeSpacing.md))
+
                 Text(
-                    text = "Experience your ultimate streaming destination. Now powered by silky smooth 120fps hardware rendering and a stunning Liquid Glass UI.",
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 15.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 22.sp
+                    text = "Experience smooth 120fps streaming with Liquid Glass optics and instant playback.",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
 
-                // Telegram Button
+                // Community links styled with neutral glass borders (locking #E50914 as sole CTA accent)
                 OutlinedButton(
                     onClick = {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SPYxTube"))
                         context.startActivity(intent)
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = 1.dp, 
-                        color = Color(0xFF0088CC).copy(alpha = 0.6f)
-                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(SpyTubeSpacing.MinTouchTarget),
+                    shape = SpyTubeRadius.md,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0xFF0088CC).copy(alpha = 0.15f),
-                        contentColor = Color.White
+                        containerColor = colors.cardBg,
+                        contentColor = colors.textPrimary
                     )
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_telegram),
                         contentDescription = "Telegram",
-                        tint = Color.White,
+                        tint = White,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Join Update Channel", fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.width(SpyTubeSpacing.sm))
+                    Text("Join Update Channel", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(SpyTubeSpacing.md))
 
-                // Instagram Button
                 OutlinedButton(
                     onClick = {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/mr_spyboy"))
                         context.startActivity(intent)
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = 1.dp, 
-                        color = Color(0xFFE1306C).copy(alpha = 0.6f)
-                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(SpyTubeSpacing.MinTouchTarget),
+                    shape = SpyTubeRadius.md,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0xFFE1306C).copy(alpha = 0.15f),
-                        contentColor = Color.White
+                        containerColor = colors.cardBg,
+                        contentColor = colors.textPrimary
                     )
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_instagram),
                         contentDescription = "Instagram",
-                        tint = Color.White,
+                        tint = White,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Follow on Instagram", fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.width(SpyTubeSpacing.sm))
+                    Text("Follow on Instagram", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(SpyTubeSpacing.lg))
 
-                // Skip / Done Button
-                TextButton(
+                // Primary Brand CTA (#E50914)
+                Button(
                     onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = Color.White.copy(alpha = 0.9f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(SpyTubeSpacing.MinTouchTarget),
+                    shape = SpyTubeRadius.pill,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentRed,
+                        contentColor = White
                     )
                 ) {
-                    Icon(imageVector = Icons.Default.Check, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Enjoy SPYTube", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Icon(imageVector = Icons.Rounded.Check, contentDescription = null)
+                    Spacer(modifier = Modifier.width(SpyTubeSpacing.sm))
+                    Text("Start Watching", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
         }

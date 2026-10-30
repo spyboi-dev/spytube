@@ -1,29 +1,37 @@
 package com.spytube.app.ui.screens
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.spytube.app.api.ApiClient
 import com.spytube.app.models.ContentRow
 import com.spytube.app.models.MediaItem
 import com.spytube.app.models.TmdbResponse
+import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.SpyTubeMotion
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.frostedGlass
+import com.spytube.app.ui.theme.pressableScale
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
@@ -34,12 +42,13 @@ fun MoviesSeriesScreen(
 ) {
     // 0 = Movies, 1 = Series, 2 = Anime
     var selectedTabIndex by remember { mutableIntStateOf(0) }
-    
+
     var movieRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
     var seriesRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
     var animeRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
-    
+
     val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
     val listState = rememberLazyListState()
 
     // Load movies
@@ -53,7 +62,9 @@ fun MoviesSeriesScreen(
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
-                            val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
+                            val items = allItems
+                                .filter { !it.posterPath.isNullOrEmpty() }
+                                .distinctBy { it.id }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 movieRows = rows.toList()
@@ -92,7 +103,9 @@ fun MoviesSeriesScreen(
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
-                            val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
+                            val items = allItems
+                                .filter { !it.posterPath.isNullOrEmpty() }
+                                .distinctBy { it.id }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 seriesRows = rows.toList()
@@ -129,7 +142,9 @@ fun MoviesSeriesScreen(
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
-                            val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
+                            val items = allItems
+                                .filter { !it.posterPath.isNullOrEmpty() }
+                                .distinctBy { it.id }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 animeRows = rows.toList()
@@ -151,41 +166,31 @@ fun MoviesSeriesScreen(
         fetch(tmdbService.discoverMovies(apiKey, "16,28", "popularity.desc"), "Action Anime Movies")
     }
 
-    val contentRows = when (selectedTabIndex) {
-        0 -> movieRows
-        1 -> seriesRows
-        else -> animeRows
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A0A20), Color(0xFF050510), Color(0xFF050514))
-                )
-            )
+            .background(colors.bgGradient)
     ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(top = 14.dp, bottom = 100.dp)
+            contentPadding = PaddingValues(top = SpyTubeSpacing.md, bottom = 112.dp)
         ) {
-            // Glass toggle
+            // Segmented glass toggle (48dp touch targets + WCAG AAA inactive contrast)
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = SpyTubeSpacing.sm),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(26.dp))
-                            .frostedGlass(RoundedCornerShape(26.dp))
-                            .padding(4.dp),
+                            .clip(SpyTubeRadius.pill)
+                            .frostedGlass(SpyTubeRadius.pill)
+                            .padding(SpyTubeSpacing.xs),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ToggleTab("Movies", selectedTabIndex == 0) { selectedTabIndex = 0 }
@@ -195,11 +200,12 @@ fun MoviesSeriesScreen(
                 }
             }
 
-            // Content rows with crossfade transition
+            // Content rows with fast crossfade transition
             item {
-                androidx.compose.animation.Crossfade(
+                Crossfade(
                     targetState = selectedTabIndex,
-                    animationSpec = androidx.compose.animation.core.tween(200)
+                    animationSpec = tween(SpyTubeMotion.DurationFast),
+                    label = "moviesSeriesTab"
                 ) { tabIndex ->
                     val rows = when (tabIndex) {
                         0 -> movieRows
@@ -219,33 +225,43 @@ fun MoviesSeriesScreen(
 
 @Composable
 private fun ToggleTab(label: String, isSelected: Boolean, onClick: () -> Unit) {
+    val colors = LocalSpyTubeColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+
     val bgColor by animateColorAsState(
-        if (isSelected) Color(0xFFE50914) else Color.Transparent,
-        animationSpec = androidx.compose.animation.core.tween(250)
+        targetValue = if (isSelected) colors.accentRed else Color.Transparent,
+        animationSpec = tween(SpyTubeMotion.DurationFast),
+        label = "toggleBg"
     )
     val borderColor by animateColorAsState(
-        if (isSelected) Color(0xFFE50914).copy(alpha = 0.5f) else Color.Transparent,
-        animationSpec = androidx.compose.animation.core.tween(250)
+        targetValue = if (isSelected) colors.accentRed.copy(alpha = 0.5f) else Color.Transparent,
+        animationSpec = tween(SpyTubeMotion.DurationFast),
+        label = "toggleBorder"
     )
 
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(25.dp))
+            .heightIn(min = SpyTubeSpacing.MinTouchTarget)
+            .pressableScale(interactionSource, targetScale = 0.96f)
+            .clip(SpyTubeRadius.pill)
             .background(bgColor)
             .then(
-                if (isSelected) Modifier.border(0.5.dp, borderColor, RoundedCornerShape(25.dp))
+                if (isSelected) Modifier.border(0.5.dp, borderColor, SpyTubeRadius.pill)
                 else Modifier
             )
-            .clickable { onClick() }
-            .padding(horizontal = 24.dp, vertical = 10.dp), // slightly reduced horizontal padding for 3 tabs
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab
+            ) { onClick() }
+            .padding(horizontal = SpyTubeSpacing.xl, vertical = SpyTubeSpacing.sm),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.45f),
-            fontSize = 14.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-            letterSpacing = 0.5.sp
+            color = if (isSelected) White else colors.textSecondary,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }

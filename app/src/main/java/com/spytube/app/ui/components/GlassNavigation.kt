@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spytube.app.ui.theme.NetflixRed
 import com.kyant.backdrop.Backdrop
+import kotlin.math.roundToInt
 
 // ── Data ────────────────────────────────────────────────────────────
 
@@ -47,7 +49,7 @@ data class NavItem(
     val isSelected: Boolean,
     val onClick: () -> Unit
 )
-private val InactiveGrey   = Color.White.copy(alpha = 0.55f)
+private val InactiveGrey   = Color(0xFFA8A8C0) // textMuted token from DESIGN.md (WCAG AAA)
 
 // Selection bubble
 private val BubbleColor = Color.White.copy(alpha = 0.14f)
@@ -70,8 +72,8 @@ private val ActiveBlurRadius = 24.dp
 private val ActiveLensAmount = 48.dp
 */
 
-// Shared glass surface tint
-private val GlassSurfaceColor = Color(0xFF1C1C1E).copy(alpha = 0.38f)
+// Shared glass surface tint - rich dark obsidian shade
+private val GlassSurfaceColor = Color(0xFF0A0A0E).copy(alpha = 0.65f)
 
 // ── Root Composable ─────────────────────────────────────────────────
 
@@ -95,8 +97,8 @@ fun GlassBottomNavigation(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.45f),
-                            Color.Black.copy(alpha = 0.7f)
+                            Color.Black.copy(alpha = 0.55f),
+                            Color.Black.copy(alpha = 0.88f)
                         ),
                         startY = 0f,
                         endY = Float.POSITIVE_INFINITY
@@ -113,8 +115,49 @@ fun GlassBottomNavigation(
                 .windowInsetsPadding(WindowInsets.navigationBars),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // ── Component A: Main Pill (4 items) ────────────────────────
-            Row(
+            // ── Component A: Main Pill (4 items) with Unified Droplet Swiper ──
+            val haptic = LocalHapticFeedback.current
+            val selectedIndex = mainItems.indexOfFirst { it.isSelected }
+            var dragFraction by remember { mutableStateOf<Float?>(null) }
+
+            // Spring motion for smooth slide with fluid Apple momentum
+            val animatedTabPosition by animateFloatAsState(
+                targetValue = dragFraction ?: if (selectedIndex >= 0) selectedIndex.toFloat() else 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = 380f
+                ),
+                label = "nav_slide_position"
+            )
+
+            // Dynamic velocity squish & spring momentum (from unified version)
+            var prevPosition by remember { mutableFloatStateOf(animatedTabPosition) }
+            var velocity by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(animatedTabPosition) {
+                velocity = animatedTabPosition - prevPosition
+                prevPosition = animatedTabPosition
+            }
+
+            val squishScaleX by animateFloatAsState(
+                targetValue = 1f + (kotlin.math.abs(velocity) * 0.75f).coerceIn(0f, 0.20f),
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                label = "droplet_squish_x"
+            )
+            val squishScaleY by animateFloatAsState(
+                targetValue = 1f / (1f + (kotlin.math.abs(velocity) * 0.35f).coerceIn(0f, 0.12f)),
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                label = "droplet_squish_y"
+            )
+
+            // Bubble alpha transition
+            val bubbleAlpha by animateFloatAsState(
+                targetValue = if (selectedIndex >= 0 || dragFraction != null) 1f else 0f,
+                animationSpec = tween(200),
+                label = "nav_bubble_alpha"
+            )
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .height(58.dp)
@@ -126,12 +169,131 @@ fun GlassBottomNavigation(
                         blurRadius = ActiveBlurRadius,
                         lensAmount = ActiveLensAmount
                     )
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = 0.32f),
+                            0.5f to Color.White.copy(alpha = 0.08f),
+                            1.0f to Color.Transparent
+                        ),
+                        shape = CircleShape
+                    )
+                    .pointerInput(mainItems) {
+                        val tabsCount = mainItems.size
+                        if (tabsCount <= 0) return@pointerInput
+
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val tabWidthPx = size.width.toFloat() / tabsCount
+                                dragFraction = (offset.x / tabWidthPx).coerceIn(0f, (tabsCount - 1).toFloat())
+                            },
+                            onDragEnd = {
+                                val finalFraction = dragFraction
+                                dragFraction = null
+                                if (finalFraction != null) {
+                                    val targetIndex = finalFraction.roundToInt().coerceIn(0, tabsCount - 1)
+                                    if (targetIndex in mainItems.indices) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        mainItems[targetIndex].onClick()
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                dragFraction = null
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val tabWidthPx = size.width.toFloat() / tabsCount
+                                val prevFraction = dragFraction ?: if (selectedIndex >= 0) selectedIndex.toFloat() else 0f
+                                val newFraction = (prevFraction + dragAmount / tabWidthPx).coerceIn(0f, (tabsCount - 1).toFloat())
+
+                                val prevTab = prevFraction.roundToInt()
+                                val newTab = newFraction.roundToInt()
+                                if (prevTab != newTab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                dragFraction = newFraction
+                            }
+                        )
+                    }
                     .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.CenterStart
             ) {
-                mainItems.forEach { item ->
-                    IOSNavItem(item, modifier = Modifier.weight(1f))
+                val tabsCount = mainItems.size
+                if (tabsCount > 0) {
+                    val tabWidth = maxWidth / tabsCount
+                    val bubbleWidth = tabWidth - 4.dp
+                    val bubbleHeight = 48.dp
+
+                    // ── 3D Floating Liquid Glass Droplet (from Unified Version) ──
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 2.dp + tabWidth * animatedTabPosition)
+                            .width(bubbleWidth)
+                            .height(bubbleHeight)
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                alpha = bubbleAlpha
+                                scaleX = squishScaleX
+                                scaleY = squishScaleY
+                            }
+                            // 1. Sub-surface drop shadow for 3D floating presence
+                            .shadow(
+                                elevation = 6.dp,
+                                shape = CircleShape,
+                                ambientColor = Color.Black.copy(alpha = 0.35f),
+                                spotColor = Color.Black.copy(alpha = 0.55f)
+                            )
+                            // 2. Optical Glass Refraction & Vibrancy
+                            .safeGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                surfaceColor = Color.White.copy(alpha = 0.12f),
+                                blurRadius = 16.dp,
+                                lensHeight = 16.dp,
+                                lensAmount = 24.dp
+                            )
+                            .clip(CircleShape)
+                            // 3. Glowing Specular Rim (Top diamond rim, lateral sheen)
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.White.copy(alpha = 0.85f),
+                                    0.3f to Color.White.copy(alpha = 0.35f),
+                                    0.7f to Color.White.copy(alpha = 0.10f),
+                                    1.0f to Color.White.copy(alpha = 0.02f)
+                                ),
+                                shape = CircleShape
+                            )
+                            // 4. Specular gloss wash across droplet face
+                            .drawBehind {
+                                val sweepFraction = animatedTabPosition - animatedTabPosition.toInt()
+                                val sweepOffset = sweepFraction * size.width
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.25f),
+                                            Color.White.copy(alpha = 0.06f),
+                                            Color.Transparent
+                                        ),
+                                        start = Offset(sweepOffset, 0f),
+                                        end = Offset(sweepOffset + size.width * 0.65f, size.height)
+                                    )
+                                )
+                            }
+                    )
+                }
+
+                // ── Interactive Tabs Row ────────────────────────────────
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    mainItems.forEach { item ->
+                        IOSNavItem(item, modifier = Modifier.weight(1f))
+                    }
                 }
             }
 
@@ -143,7 +305,7 @@ fun GlassBottomNavigation(
     }
 }
 
-// ── iOS Nav Item (Icon + Label + Capsule Bubble) ────────────────────
+// ── iOS Nav Item (Icon + Label) ─────────────────────────────────────
 
 @Composable
 private fun IOSNavItem(item: NavItem, modifier: Modifier = Modifier) {
@@ -166,13 +328,6 @@ private fun IOSNavItem(item: NavItem, modifier: Modifier = Modifier) {
         targetValue = if (isSelected) NetflixRed else InactiveGrey,
         animationSpec = tween(200),
         label = "tint_color"
-    )
-
-    // Selection bubble alpha
-    val bubbleAlpha by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = tween(250),
-        label = "bubble_alpha"
     )
 
     Box(
@@ -203,18 +358,6 @@ private fun IOSNavItem(item: NavItem, modifier: Modifier = Modifier) {
                 scaleY = scale
             }
     ) {
-        // ── iOS Capsule Selection Bubble ─────────────────────────
-        // Fills entire tab cell as a wide capsule
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 2.dp, vertical = 5.dp)
-                    .graphicsLayer { alpha = bubbleAlpha }
-                    .clip(CircleShape)
-                    .background(BubbleColor)
-            )
-        }
 
         // ── Icon + Label ──────────────────────────────────────────
         Column(
@@ -261,10 +404,10 @@ private fun IOSNavItem(item: NavItem, modifier: Modifier = Modifier) {
             Text(
                 text = item.title,
                 color = tintColor,
-                fontSize = 10.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 11.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
-                lineHeight = 10.sp
+                lineHeight = 12.sp
             )
         }
     }
@@ -279,6 +422,7 @@ private fun SearchCircle(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val isSelected = item.isSelected
 
     var isPressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -290,9 +434,16 @@ private fun SearchCircle(
         label = "search_bounce"
     )
 
+    // Color transition matching design tokens (NetflixRed for active, InactiveGrey for inactive)
+    val tintColor by animateColorAsState(
+        targetValue = if (isSelected) NetflixRed else InactiveGrey,
+        animationSpec = tween(200),
+        label = "search_tint_color"
+    )
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .size(58.dp)
             .shadow(ActiveShadowElevation, CircleShape, ambientColor = Color.Transparent, spotColor = ActiveShadowColor)
             .safeGlass(
@@ -301,6 +452,25 @@ private fun SearchCircle(
                 surfaceColor = GlassSurfaceColor,
                 blurRadius = ActiveBlurRadius,
                 lensAmount = ActiveLensAmount
+            )
+            .clip(CircleShape)
+            // Specular rim border: highlights red when selected, subtle white glass sheen when inactive
+            .border(
+                width = 1.dp,
+                brush = if (isSelected) {
+                    Brush.verticalGradient(
+                        0.0f to NetflixRed.copy(alpha = 0.85f),
+                        0.5f to NetflixRed.copy(alpha = 0.35f),
+                        1.0f to NetflixRed.copy(alpha = 0.10f)
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = 0.32f),
+                        0.5f to Color.White.copy(alpha = 0.08f),
+                        1.0f to Color.Transparent
+                    )
+                },
+                shape = CircleShape
             )
             .pointerInput(Unit) {
                 while (true) {
@@ -316,7 +486,7 @@ private fun SearchCircle(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                if (!item.isSelected) {
+                if (!isSelected) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
                 item.onClick()
@@ -329,7 +499,7 @@ private fun SearchCircle(
         Icon(
             imageVector = item.icon,
             contentDescription = item.title,
-            tint = if (item.isSelected) NetflixRed else Color.White,
+            tint = tintColor,
             modifier = Modifier.size(24.dp)
         )
     }

@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.6
+*Released: October 2026*
+
+### New Features
+- **Ultra-Fast Parallel Video Extractor**: Concurrently extracts working streams across high-speed servers with instant playback start and seamless auto-retry.
+- **Multilingual Subtitle Engine**: Integrated on-demand subtitle fetcher and parser supporting 42+ languages (English, Hindi, Spanish, French, German, Japanese, Korean, Arabic, and more) for movies and TV series.
+- **Netflix-Style High-Contrast Subtitle Overlay**: High-visibility styled subtitles with translucent pill backdrop, drop shadow, and millisecond sync.
+- **Background Episode Preloading**: Next episodes automatically preload in background for instant episode transitions in TV series.
+- **Immersive Liquid Glass Player UI**: Redesigned player with frosted glass overlays, quick 10s seek gestures, quality selector (4K/1080p/720p/480p), audio track switcher, and TV series episode drawer with thumbnails and runtime.
+- **Download Flow Enhancements**: Optimized 4KHDHub download provider with HubCloud bypass, frosted glass loading screens, and background download reliability.
+
+### Technical
+- Migrated player activity to modern Jetpack Compose + Media3 ExoPlayer (`PlayerActivity.kt`).
+- Added `NxShaExtractor.kt` for concurrent multi-scraper race extraction and OpenSubtitles API integration.
+- Custom pure Kotlin `SubtitleParser` with support for `.srt` and `.vtt` formats and character set auto-detection.
+- Upgraded PRDownloader persistence and download service lifecycle management.
+
 ## v1.5
 *Released: August 2026*
 

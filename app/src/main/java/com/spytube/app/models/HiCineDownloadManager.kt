@@ -7,6 +7,7 @@ import android.os.Environment
 import android.util.Log
 import android.widget.Toast
 import com.spytube.app.api.HiCineClient
+import com.spytube.app.api.NxShaExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
@@ -221,9 +222,9 @@ object HiCineDownloadManager {
     ): Long? {
         val downloadUrl: String
 
-        if (link.source == "VidVault" || link.source == "4KHDHub") {
-            // VidVault and 4KHDHub already provide the direct MKV/ZIP link in workerUrl
-            downloadUrl = link.workerUrl
+        if (link.source == "4KHDHub" || link.source == "VidVault" || link.source == "NxSha") {
+            // 4KHDHub, VidVault, and NxSha already provide the direct/streaming link in workerUrl
+            downloadUrl = link.workerUrl.replace(" ", "%20")
             if (downloadUrl.isBlank()) return null
         } else {
             // Step 1: Get tokens (HiCine)
@@ -257,29 +258,56 @@ object HiCineDownloadManager {
                 }
                 return null
             }
-            downloadUrl = resolved
+            downloadUrl = resolved.replace(" ", "%20")
         }
 
         // Step 4: Enqueue in Android DownloadManager
         return withContext(Dispatchers.Main) {
             try {
                 val sanitizedTitle = title.replace(Regex("[^a-zA-Z0-9()\\-_ ]"), "").trim()
-                val fileName = "${sanitizedTitle}_${link.quality}.mkv"
+                val isM3u8 = downloadUrl.contains(".m3u8") || link.size.contains("HLS", ignoreCase = true)
+                val isZip = downloadUrl.contains(".zip", ignoreCase = true) || link.description.contains(".zip", ignoreCase = true)
+                val ext = when {
+                    isM3u8 -> "m3u8"
+                    isZip -> "zip"
+                    else -> "mkv"
+                }
+                val fileName = "${sanitizedTitle}_${link.quality}.$ext"
 
                 @Suppress("DEPRECATION")
                 val dirPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
 
-                val downloadId = PRDownloader.download(downloadUrl, dirPath, fileName)
-                    .setHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36")
-                    .setHeader("Referer", "https://vidvault.ru/")
-                    .setHeader("Origin", "https://vidvault.ru")
-                    .build()
+                val downloadReq = PRDownloader.download(downloadUrl, dirPath, fileName)
+                    .setHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+                if (link.source == "4KHDHub") {
+                    if (downloadUrl.contains("fuckingfast.co") || downloadUrl.contains("fuckingfast.net")) {
+                        downloadReq.setHeader("Referer", "https://fuckingfast.net/")
+                    } else if (downloadUrl.contains("hubcloud") || downloadUrl.contains("gpdl")) {
+                        downloadReq.setHeader("Referer", "https://hubcloud.ist/")
+                    }
+                } else if (link.source == "NxSha") {
+                    val embedUrl = if (isTv) "https://nxsha.space/embed/tv/$tmdbId/$season/$episode?lang=hi"
+                                  else "https://nxsha.space/embed/movie/$tmdbId?lang=hi"
+                    downloadReq.setHeader("Referer", embedUrl)
+                    downloadReq.setHeader("Origin", "https://nxsha.space")
+                } else if (link.source == "VidVault") {
+                    downloadReq.setHeader("Referer", "https://vidvault.to/")
+                    downloadReq.setHeader("Origin", "https://vidvault.to")
+                } else {
+                    downloadReq.setHeader("Referer", "https://vidvault.ru/")
+                    downloadReq.setHeader("Origin", "https://vidvault.ru")
+                }
+
+                val downloadId = downloadReq.build()
                     .start(object : com.downloader.OnDownloadListener {
                         override fun onDownloadComplete() {
                             Log.d(TAG, "Download completed: $fileName")
+                            checkAndStopServiceIfIdle(context)
                         }
                         override fun onError(error: com.downloader.Error?) {
                             Log.e(TAG, "Download error for $fileName: ${error?.connectionException?.message ?: "Unknown"}")
+                            checkAndStopServiceIfIdle(context)
                         }
                     })
 
@@ -288,6 +316,9 @@ object HiCineDownloadManager {
                     removeDownload(context, replaceDownloadId)
                 }
                 saveDownloadInfo(context, downloadId.toLong(), title, link.quality, link.size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, downloadUrl)
+
+                // Start ForegroundService with WakeLock to prevent downloads from stopping when screen turns off
+                com.spytube.app.services.DownloadForegroundService.start(context, "$title (${link.quality})")
 
                 Toast.makeText(context, "Download started: $title (${link.quality})", Toast.LENGTH_SHORT).show()
                 Log.d(TAG, "Download enqueued: id=$downloadId file=$fileName")
@@ -317,41 +348,7 @@ object HiCineDownloadManager {
     @JvmStatic
     fun searchDownloadsBlocking(searchTitle: String, tmdbId: String, isTv: Boolean, season: Int?, episode: Int?): List<HiCineDownloadLink> {
         return kotlinx.coroutines.runBlocking {
-            val hicineJob = async(Dispatchers.IO) {
-                try {
-                    // HiCine RPC requires %20 instead of + for spaces
-                    val searchString = URLEncoder.encode(searchTitle, "UTF-8").replace("+", "%20")
-                    val rpcUrl = "https://api.hicine.info/rpc/search/$searchString"
-                    val results = try {
-                        HiCineClient.service.rpcSearch(rpcUrl).map { it.data }
-                    } catch (e: Exception) {
-                        HiCineClient.service.search(searchString)
-                    }
-                    val match = results.firstOrNull { it.title.lowercase().contains(searchTitle.lowercase()) } ?: results.firstOrNull()
-                    if (match != null) {
-                        if (isTv) {
-                            parseSeriesSeasonLinks(match.getSeasonData(season ?: 1))
-                                .filter { episode == null || it.episodeNumber == episode }
-                        } else {
-                            parseMovieLinks(match.links)
-                        }
-                    } else emptyList()
-                } catch (e: Exception) {
-                    emptyList()
-                }
-            }
-
-            val vidVaultJob = async(Dispatchers.IO) {
-                com.spytube.app.api.VidVaultClient.fetchLinks(
-                    tmdbId = tmdbId,
-                    type = if (isTv) "tv" else "movie",
-                    season = season,
-                    episode = episode,
-                    title = searchTitle
-                )
-            }
-
-            val fourKhDHubJob = async(Dispatchers.IO) {
+            val links = try {
                 com.spytube.app.api.FourKHDHubClient.fetchLinks(
                     searchTitle = searchTitle,
                     tmdbId = tmdbId,
@@ -359,12 +356,21 @@ object HiCineDownloadManager {
                     season = season,
                     episode = episode
                 )
+            } catch (e: Exception) {
+                Log.e(TAG, "4KHDHub download search failed", e)
+                emptyList()
             }
 
-            val hicineLinks = hicineJob.await()
-            val vidVaultLinks = vidVaultJob.await()
-            val fourKHDHubLinks = fourKhDHubJob.await()
-            vidVaultLinks + fourKHDHubLinks + hicineLinks
+            links.sortedWith(compareByDescending { link ->
+                when (link.quality.lowercase()) {
+                    "4k", "2160p" -> 2160
+                    "1080p" -> 1080
+                    "720p" -> 720
+                    "480p" -> 480
+                    "360p" -> 360
+                    else -> 0
+                }
+            })
         }
     }
 
@@ -448,49 +454,88 @@ object HiCineDownloadManager {
             .apply()
     }
 
+    /** Check if any active/queued downloads exist, and stop ForegroundService if idle */
+    @JvmStatic
+    fun checkAndStopServiceIfIdle(context: Context) {
+        try {
+            val ids = getDownloadIds(context)
+            val hasActive = ids.any { id ->
+                val st = PRDownloader.getStatus(id.toInt())
+                st == com.downloader.Status.RUNNING || st == com.downloader.Status.QUEUED
+            }
+            if (!hasActive) {
+                com.spytube.app.services.DownloadForegroundService.stop(context)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "checkAndStopServiceIfIdle error", e)
+        }
+    }
+
     /** Try to resume the old link before doing a full network refresh */
     fun resumeOldLink(context: Context, oldDownloadId: Long): Boolean {
         val meta = getDownloadMeta(context, oldDownloadId)
         val oldUrl = meta["url"]
         val fileName = meta["file"]
+        val title = meta["title"] ?: ""
+        val quality = meta["quality"] ?: ""
+        val size = meta["size"] ?: ""
+        val posterUrl = meta["poster"] ?: ""
+        val searchTitle = meta["searchTitle"] ?: ""
+        val tmdbId = meta["tmdbId"] ?: ""
+        val isTv = meta["isTv"].toBoolean()
+        val season = meta["season"]?.toIntOrNull() ?: 0
+        val episode = meta["episode"]?.toIntOrNull() ?: 0
         
         if (oldUrl.isNullOrBlank() || fileName.isNullOrBlank()) {
+            refreshDownloadLink(context, oldDownloadId)
             return false // We don't have the old URL, fallback to refresh
         }
 
         try {
             @Suppress("DEPRECATION")
             val dirPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-            val newId = com.downloader.PRDownloader.download(oldUrl, dirPath, fileName)
-                .setHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36")
-                .setHeader("Referer", "https://vidvault.ru/")
-                .setHeader("Origin", "https://vidvault.ru")
-                .build()
+            val downloadReq = com.downloader.PRDownloader.download(oldUrl, dirPath, fileName)
+                .setHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+            if (oldUrl.contains("fuckingfast.co") || oldUrl.contains("fuckingfast.net")) {
+                downloadReq.setHeader("Referer", "https://fuckingfast.net/")
+            } else if (oldUrl.contains("hubcloud") || oldUrl.contains("gpdl")) {
+                downloadReq.setHeader("Referer", "https://hubcloud.ist/")
+            } else if (oldUrl.contains("nxsha.space")) {
+                downloadReq.setHeader("Referer", "https://nxsha.space/")
+                downloadReq.setHeader("Origin", "https://nxsha.space")
+            } else if (oldUrl.contains("vidvault")) {
+                downloadReq.setHeader("Referer", "https://vidvault.to/")
+                downloadReq.setHeader("Origin", "https://vidvault.to")
+            }
+
+            var newId = 0
+            newId = downloadReq.build()
                 .start(object : com.downloader.OnDownloadListener {
                     override fun onDownloadComplete() {
                         Log.d(TAG, "Download completed (resumed): $fileName")
+                        checkAndStopServiceIfIdle(context)
                     }
                     override fun onError(error: com.downloader.Error?) {
                         Log.e(TAG, "Download error (resumed) for $fileName: ${error?.connectionException?.message ?: "Unknown"}")
+                        checkAndStopServiceIfIdle(context)
+                        // If resuming old link failed (e.g. 403 or expired URL), automatically refresh source
+                        if (searchTitle.isNotBlank()) {
+                            Log.d(TAG, "Resumed link failed; refreshing download link for $title")
+                            refreshDownloadLink(context, newId.toLong())
+                        }
                     }
                 })
                 
-            // Update the tracking data with the new ID
-            val title = meta["title"] ?: ""
-            val quality = meta["quality"] ?: ""
-            val size = meta["size"] ?: ""
-            val posterUrl = meta["poster"] ?: ""
-            val searchTitle = meta["searchTitle"] ?: ""
-            val tmdbId = meta["tmdbId"] ?: ""
-            val isTv = meta["isTv"].toBoolean()
-            val season = meta["season"]?.toIntOrNull() ?: 0
-            val episode = meta["episode"]?.toIntOrNull() ?: 0
-
             removeDownload(context, oldDownloadId)
             saveDownloadInfo(context, newId.toLong(), title, quality, size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldUrl)
+
+            // Keep CPU awake and foreground service active
+            com.spytube.app.services.DownloadForegroundService.start(context, "$title ($quality)")
             return true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to resume old link", e)
+            refreshDownloadLink(context, oldDownloadId)
             return false
         }
     }
@@ -511,22 +556,27 @@ object HiCineDownloadManager {
                 
                 if (searchTitle.isBlank()) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Cannot refresh: missing original search details", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Cannot refresh: missing original title", Toast.LENGTH_SHORT).show()
                     }
                     return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Reconnecting source for $title...", Toast.LENGTH_SHORT).show()
                 }
                 
                 // Re-fetch links
                 val links = searchDownloadsBlocking(searchTitle, tmdbId, isTv, if(season>0) season else null, if(episode>0) episode else null)
-                val newLink = links.firstOrNull { it.quality == targetQuality } ?: links.firstOrNull()
+                val newLink = links.firstOrNull { it.quality.equals(targetQuality, ignoreCase = true) }
+                    ?: links.firstOrNull { it.quality.contains(targetQuality, ignoreCase = true) }
+                    ?: links.firstOrNull()
                 
                 if (newLink != null) {
-                    // Start new download with new ID, leave the old PRDownloader DB row alone
-                    // so it doesn't asynchronously delete our .temp file!
+                    // Start new download with new ID, retaining existing .temp bytes
                     startDownloadBlocking(context, newLink, title, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldDownloadId)
                 } else {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Refresh failed: Link no longer available", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Download link temporarily unavailable. Please retry later.", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
@@ -569,9 +619,13 @@ object HiCineDownloadManager {
         val fileName = meta["file"] ?: ""
         if (fileName.isNotEmpty()) {
             @Suppress("DEPRECATION")
-            val file = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName)
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val file = java.io.File(dir, fileName)
             if (file.exists()) file.delete()
+            val tempFile = java.io.File(dir, "$fileName.temp")
+            if (tempFile.exists()) tempFile.delete()
         }
         removeDownload(context, downloadId)
+        checkAndStopServiceIfIdle(context)
     }
 }

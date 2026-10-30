@@ -3,24 +3,26 @@ package com.spytube.app.ui.screens
 import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,24 +31,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.backdrop.Backdrop
@@ -54,10 +52,19 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.spytube.app.R
 import com.spytube.app.api.ApiClient
 import com.spytube.app.models.MediaItem
+import androidx.compose.foundation.border
+import com.spytube.app.ui.components.GlassMaterial
 import com.spytube.app.ui.components.safeGlass
 import com.spytube.app.ui.components.safeLayerBackdrop
+import com.spytube.app.ui.theme.Black
 import com.spytube.app.ui.theme.LocalSpyTubeColors
-import com.spytube.app.ui.theme.NetflixRed
+import com.spytube.app.ui.theme.SpyTubeExtendedColors
+import com.spytube.app.ui.theme.SpyTubeMotion
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -96,7 +103,7 @@ fun SearchScreen(
                     if (response.isSuccessful) {
                         response.body()?.results?.filter {
                             it.posterPath != null && (it.mediaType == "movie" || it.mediaType == "tv")
-                        } ?: emptyList()
+                        }?.distinctBy { it.id } ?: emptyList()
                     } else {
                         emptyList()
                     }
@@ -145,11 +152,11 @@ fun SearchScreen(
                 SearchState.IDLE -> IdleContent(extColors = extColors)
                 SearchState.LOADING -> LoadingContent(extColors)
                 SearchState.RESULTS -> ResultsList(results, extColors, onMediaClick)
-                SearchState.EMPTY -> EmptyContent(query, extColors)
+                SearchState.EMPTY -> EmptyContent(extColors)
             }
         }
 
-        // ── Bottom search bar (glass) ─────────────────────────────────
+        // ── Bottom search bar (GlassMaterial.Chrome + 48dp Clear target) ──
         BottomSearchBar(
             query = query,
             onQueryChange = { query = it },
@@ -170,7 +177,7 @@ fun SearchScreen(
 private enum class SearchState { IDLE, LOADING, RESULTS, EMPTY }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Bottom search bar (Netflix-style with reddish border) ────────────────────
+// ── Bottom search bar (GlassMaterial.Chrome, >= 48dp hit targets) ────────────
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
 private fun BottomSearchBar(
@@ -179,69 +186,57 @@ private fun BottomSearchBar(
     onClear: () -> Unit,
     isLoading: Boolean,
     focusRequester: FocusRequester,
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors,
+    extColors: SpyTubeExtendedColors,
     backdrop: Backdrop,
     modifier: Modifier = Modifier
 ) {
-    // Detect keyboard visibility
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     val isKeyboardVisible = imeBottom > 0
-
-    val glassShape = RoundedCornerShape(26.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(
                 if (isKeyboardVisible) {
-                    // When keyboard is open: sit right above the keyboard
                     Modifier
                         .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.sm)
                 } else {
-                    // When keyboard is closed: clear the glass bottom nav
                     Modifier
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 12.dp, bottom = 12.dp)
-                        .padding(bottom = 72.dp)
+                        .padding(horizontal = SpyTubeSpacing.lg)
+                        .padding(top = SpyTubeSpacing.md, bottom = 84.dp)
                 }
             )
             .height(52.dp)
             .shadow(
-                elevation = 20.dp,
-                shape = glassShape,
+                elevation = 16.dp,
+                shape = SpyTubeRadius.pill,
                 ambientColor = Color.Transparent,
-                spotColor = Color.Black.copy(alpha = 0.55f)
+                spotColor = Black.copy(alpha = 0.55f)
             )
             .safeGlass(
                 backdrop = backdrop,
-                shape = glassShape,
-                surfaceColor = Color(0xFF1C1C1E).copy(alpha = 0.38f),
-                blurRadius = 16.dp,
-                lensAmount = 24.dp
+                shape = SpyTubeRadius.pill,
+                material = GlassMaterial.Chrome
             )
-            .border(0.5.dp, Color.White.copy(alpha = 0.12f), glassShape)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 14.dp, end = 14.dp)
+                .padding(
+                    start = SpyTubeSpacing.lg,
+                    end = if (query.isNotEmpty()) SpyTubeSpacing.xxs else SpyTubeSpacing.lg
+                )
         ) {
-
-            // ── Text field ───────────────────────────────────────────
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                textStyle = TextStyle(
-                    color = extColors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Normal
-                ),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = extColors.textPrimary),
                 singleLine = true,
-                cursorBrush = SolidColor(NetflixRed),
+                cursorBrush = SolidColor(extColors.accentRed),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { /* debounce handles it */ }),
                 modifier = Modifier
@@ -251,10 +246,9 @@ private fun BottomSearchBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                "Search movies & TV shows…",
+                                text = "Search movies & TV shows…",
                                 color = extColors.textMuted,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Normal,
+                                style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -264,43 +258,53 @@ private fun BottomSearchBar(
                 }
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(SpyTubeSpacing.xs))
 
-            // ── Trailing icon: Clear / loading / sparkle ─────────────
             if (query.isNotEmpty()) {
                 AnimatedVisibility(
                     visible = true,
-                    enter = fadeIn(tween(150)) + scaleIn(tween(150)),
-                    exit = fadeOut(tween(120)) + scaleOut(tween(120))
+                    enter = fadeIn(tween(SpyTubeMotion.DurationFast)) + scaleIn(tween(SpyTubeMotion.DurationFast)),
+                    exit = fadeOut(tween(SpyTubeMotion.DurationFast)) + scaleOut(tween(SpyTubeMotion.DurationFast))
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
-                            color = NetflixRed,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier.size(SpyTubeSpacing.MinTouchTarget),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = extColors.accentRed,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Clear,
-                            contentDescription = "Clear",
-                            tint = extColors.textMuted,
+                        // Full 48dp hit box around 22dp Clear icon
+                        Box(
                             modifier = Modifier
-                                .size(22.dp)
+                                .size(SpyTubeSpacing.MinTouchTarget)
                                 .clip(CircleShape)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { onClear() }
-                        )
+                                    indication = LocalIndication.current,
+                                    role = Role.Button
+                                ) { onClear() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Clear,
+                                contentDescription = "Clear search",
+                                tint = extColors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             } else {
-                // Sparkle/AI icon when idle
                 Icon(
                     painter = painterResource(id = R.drawable.ic_sparkle),
-                    contentDescription = "AI Search",
+                    contentDescription = "Search",
                     tint = extColors.textMuted,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -308,106 +312,97 @@ private fun BottomSearchBar(
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Idle: clean landing with just title, subtitle, toggle ────────────────────
+// ── Idle ─────────────────────────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-private fun IdleContent(
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors
-) {
+private fun IdleContent(extColors: SpyTubeExtendedColors) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = SpyTubeSpacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(48.dp))
-
-        // ── Title ───────────────────────────────────────────────────
+        Spacer(modifier = Modifier.height(SpyTubeSpacing.xxxl))
         Text(
             text = "Search",
             color = extColors.textPrimary,
-            fontSize = 34.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.5).sp
+            style = MaterialTheme.typography.headlineLarge
         )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // ── Subtitle ────────────────────────────────────────────────
+        Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
         Text(
             text = "Find movies & TV shows",
             color = extColors.textSecondary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Normal,
-            textAlign = TextAlign.Center,
-            lineHeight = 22.sp
+            style = MaterialTheme.typography.bodyLarge,
+            textAlign = TextAlign.Center
         )
     }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Loading ─────────────────────────────────────────────────────────────────
+// ── Loading (Reduced Motion safe, 16:9 skeleton thumbnails) ──────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-private fun LoadingContent(extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors) {
-    val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "shimmerAlpha"
-    )
+private fun LoadingContent(extColors: SpyTubeExtendedColors) {
+    val reducedMotion = rememberReducedMotion()
+    val shimmerAlpha = if (reducedMotion) {
+        0.55f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
+        val animatedAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.75f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "shimmerAlpha"
+        )
+        animatedAlpha
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.xs)
     ) {
         repeat(6) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(vertical = SpyTubeSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Thumbnail placeholder
                 Box(
                     modifier = Modifier
                         .width(136.dp)
-                        .height(76.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(extColors.glassSurface.copy(alpha = shimmerAlpha))
+                        .aspectRatio(16f / 9f)
+                        .clip(SpyTubeRadius.sm)
+                        .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
                 )
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(SpyTubeSpacing.lg))
                 Column(modifier = Modifier.weight(1f)) {
-                    // Title placeholder
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
                             .height(14.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(extColors.glassSurface.copy(alpha = shimmerAlpha))
+                            .clip(SpyTubeRadius.xs)
+                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
                     )
-                    Spacer(Modifier.height(8.dp))
-                    // Subtitle placeholder
+                    Spacer(Modifier.height(SpyTubeSpacing.sm))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.5f)
                             .height(11.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(extColors.glassSurface.copy(alpha = shimmerAlpha))
+                            .clip(SpyTubeRadius.xs)
+                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
                     )
                     Spacer(Modifier.height(6.dp))
-                    // Rating placeholder
                     Box(
                         modifier = Modifier
                             .width(48.dp)
                             .height(11.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(extColors.glassSurface.copy(alpha = shimmerAlpha))
+                            .clip(SpyTubeRadius.xs)
+                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
                     )
                 }
             }
@@ -421,44 +416,43 @@ private fun LoadingContent(extColors: com.spytube.app.ui.theme.SpyTubeExtendedCo
 @Composable
 private fun ResultsList(
     results: List<MediaItem>,
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors,
+    extColors: SpyTubeExtendedColors,
     onMediaClick: (MediaItem) -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
 
-    // Dismiss keyboard when scrolling
     if (listState.isScrollInProgress) {
         focusManager.clearFocus()
     }
 
-    // Split results by type
     val movies = results.filter { !it.isTv }
     val tvShows = results.filter { it.isTv }
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 158.dp),
+        contentPadding = PaddingValues(bottom = 160.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // Results count
         item {
             Text(
                 text = "${results.size} result${if (results.size != 1) "s" else ""} found",
                 color = extColors.textMuted,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp)
+                style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                modifier = Modifier.padding(
+                    start = SpyTubeSpacing.lg,
+                    top = SpyTubeSpacing.md,
+                    bottom = SpyTubeSpacing.sm
+                )
             )
         }
 
-        // Movies section (if present)
         if (movies.isNotEmpty()) {
             item {
                 SectionLabel("Movies", movies.size, extColors)
             }
-            items(movies.size) { index ->
+            items(movies.size, key = { "movie_${movies[it].id}" }) { index ->
                 SearchResultCard(
                     item = movies[index],
                     extColors = extColors,
@@ -468,12 +462,11 @@ private fun ResultsList(
             }
         }
 
-        // TV section (if present)
         if (tvShows.isNotEmpty()) {
             item {
                 SectionLabel("TV Shows", tvShows.size, extColors)
             }
-            items(tvShows.size) { index ->
+            items(tvShows.size, key = { "tv_${tvShows[it].id}" }) { index ->
                 SearchResultCard(
                     item = tvShows[index],
                     extColors = extColors,
@@ -489,31 +482,33 @@ private fun ResultsList(
 private fun SectionLabel(
     title: String,
     count: Int,
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors
+    extColors: SpyTubeExtendedColors
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp, end = 16.dp)
+        modifier = Modifier.padding(
+            start = SpyTubeSpacing.lg,
+            top = SpyTubeSpacing.md,
+            bottom = SpyTubeSpacing.xs,
+            end = SpyTubeSpacing.lg
+        )
     ) {
         Text(
             text = title,
             color = extColors.textPrimary,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp
+            style = MaterialTheme.typography.titleLarge
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(SpyTubeSpacing.sm))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(NetflixRed.copy(alpha = 0.15f))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .clip(SpyTubeRadius.sm)
+                .background(extColors.accentRed.copy(alpha = 0.16f))
+                .padding(horizontal = SpyTubeSpacing.sm, vertical = SpyTubeSpacing.xxs)
         ) {
             Text(
                 text = "$count",
-                color = NetflixRed,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
+                color = extColors.accentRed,
+                style = MaterialTheme.typography.labelMedium.tabularNums()
             )
         }
     }
@@ -522,38 +517,56 @@ private fun SectionLabel(
 @Composable
 private fun SearchResultCard(
     item: MediaItem,
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors,
+    extColors: SpyTubeExtendedColors,
     context: android.content.Context,
     onClick: () -> Unit
 ) {
     val backdropUrl = item.backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }
         ?: item.posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+    var imageFailed by remember(backdropUrl) { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Landscape thumbnail
+        // Strict 16:9 landscape thumbnail
         Box(
             modifier = Modifier
                 .width(136.dp)
-                .height(76.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(extColors.glassSurface)
+                .aspectRatio(16f / 9f)
+                .clip(SpyTubeRadius.sm)
+                .background(extColors.cardBgAlt)
+                .border(0.5.dp, extColors.cardBorder, SpyTubeRadius.sm),
+            contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(backdropUrl)
-                    .crossfade(200)
-                    .build(),
-                contentDescription = item.displayTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Subtle bottom gradient overlay
+            if (backdropUrl != null && !imageFailed) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(backdropUrl)
+                        .crossfade(200)
+                        .build(),
+                    contentDescription = item.displayTitle,
+                    onError = { imageFailed = true },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Movie,
+                    contentDescription = null,
+                    tint = extColors.textMuted,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -561,82 +574,95 @@ private fun SearchResultCard(
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.4f))
+                            colors = listOf(Color.Transparent, Black.copy(alpha = 0.45f))
                         )
                     )
             )
-            // Media type badge
+
+            // Media type badge (locked single brand accent; no purple escape)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .padding(SpyTubeSpacing.xs)
+                    .clip(SpyTubeRadius.xs)
                     .background(
-                        if (item.isTv) Color(0xFF6C5CE7).copy(alpha = 0.85f)
-                        else NetflixRed.copy(alpha = 0.85f)
+                        if (item.isTv) extColors.cardBg.copy(alpha = 0.88f)
+                        else extColors.accentRed.copy(alpha = 0.90f)
+                    )
+                    .border(
+                        0.5.dp,
+                        if (item.isTv) extColors.cardBorder else extColors.accentRed,
+                        SpyTubeRadius.xs
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = if (item.isTv) "TV" else "FILM",
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
+                    color = White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(SpyTubeSpacing.md))
 
         // Info column
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.displayTitle ?: "Unknown",
+                text = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
                 color = extColors.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 20.sp
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(SpyTubeSpacing.xs))
 
-            // Year + type row
+            val yearStr = item.year?.takeIf { it != "N/A" && it.isNotBlank() }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = item.year ?: "N/A",
-                    color = extColors.textSecondary,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = " · ",
-                    color = extColors.textMuted,
-                    fontSize = 13.sp
-                )
+                if (yearStr != null) {
+                    Text(
+                        text = yearStr,
+                        color = extColors.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium.tabularNums()
+                    )
+                    Text(
+                        text = " · ",
+                        color = extColors.textMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
                 Text(
                     text = if (item.isTv) "TV Series" else "Movie",
                     color = extColors.textSecondary,
-                    fontSize = 13.sp
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
 
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(SpyTubeSpacing.xs))
 
-            // Rating
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Star,
-                    contentDescription = null,
-                    tint = Color(0xFFFFD700),
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(3.dp))
+            if (item.voteAverage > 0.0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = extColors.accentGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = item.rating,
+                        color = extColors.textPrimary,
+                        style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
                 Text(
-                    text = item.rating,
-                    color = Color(0xFFFFD700),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = "New",
+                    color = extColors.accentGreen,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -647,19 +673,16 @@ private fun SearchResultCard(
 // ── Empty state ─────────────────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-private fun EmptyContent(
-    query: String,
-    extColors: com.spytube.app.ui.theme.SpyTubeExtendedColors
-) {
+private fun EmptyContent(extColors: SpyTubeExtendedColors) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(SpyTubeSpacing.xxl),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)
         ) {
             Icon(
                 Icons.Rounded.SearchOff,
@@ -670,13 +693,12 @@ private fun EmptyContent(
             Text(
                 text = "No results found",
                 color = extColors.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.titleLarge
             )
             Text(
                 text = "Try a different search term",
                 color = extColors.textMuted,
-                fontSize = 14.sp
+                style = MaterialTheme.typography.bodyMedium
             )
         }
     }
