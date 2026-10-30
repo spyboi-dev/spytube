@@ -40,7 +40,8 @@ object IspBypassClient {
         "cinefy.lol",
         "api.hicine.info",
         "hicine.info",
-        "vidvault.ru"
+        "vidvault.ru",
+        "vidvault.to"
     )
 
     /** Interceptor that adds common anti-fingerprinting headers */

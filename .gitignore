@@ -1,8 +1,10 @@
 # Built application files
 *.apk
+!SPYTube.apk
 *.aar
 *.ap_
 *.aab
+.DS_Store
 
 # Files for the ART/Dalvik VM
 *.dex

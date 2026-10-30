@@ -12,8 +12,8 @@ android {
         applicationId "com.spytube.app"
         minSdk 24
         targetSdk 36
-        versionCode 6
-        versionName "1.5"
+        versionCode 7
+        versionName "1.6"
         multiDexEnabled true
     }
 
@@ -72,6 +72,10 @@ android {
         cruncherEnabled = false
     }
 
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
     lintOptions {
         checkReleaseBuilds false
         abortOnError false
@@ -109,7 +113,7 @@ dependencies {
     // Liquid Glass (Backdrop) — Real 2026 Frosted Glass
     implementation 'io.github.kyant0:backdrop:2.0.0-alpha01'
     implementation 'io.github.kyant0:shapes:1.0.4'
-
+    implementation project(':Prismal')
     // Kyant0 backdrop already provides drawBackdrop, vibrancy, blur, lens
 
     // Retrofit & Glide (Legacy/Data)
@@ -139,4 +143,6 @@ dependencies {
 
     // JSoup
     implementation 'org.jsoup:jsoup:1.17.2'
+
+    testImplementation 'junit:junit:4.13.2'
 }

@@ -1,29 +1,25 @@
 package com.spytube.app.ui.screens
 
-import com.downloader.PRDownloader
-import com.downloader.Status
 import android.content.Context
 import android.content.Intent
 import android.os.Environment
 import android.widget.Toast
-import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,33 +27,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.downloader.PRDownloader
+import com.downloader.Status
 import com.spytube.app.models.HiCineDownloadManager
+import com.spytube.app.ui.components.refractiveEdge
+import com.spytube.app.ui.components.rubberBand
+import com.spytube.app.ui.theme.Black
+import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.NetflixDarkRed
+import com.spytube.app.ui.theme.SpyTubeMotion
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
-
-// Premium palette
-private val BgDeep = Color(0xFF050510)
-private val SurfaceGlass = Color(0xFF12122A)
-private val AccentCyan = Color(0xFF00D4FF)
-private val AccentPurple = Color(0xFF9C6AFF)
-private val AccentRed = Color(0xFFE50914)
-private val AccentAmber = Color(0xFFFFB74D)
-private val GlassBorder = Color(0x1AFFFFFF)
-private val TextPrimary = Color(0xFFF0F0FF)
-private val TextSecondary = Color(0xB3F0F0FF)
-private val TextMuted = Color(0x66F0F0FF)
-private val BadgeBg = Color(0xFF1E1E2E)
-private val ProgressBg = Color(0xFF1A1A2E)
-private val ProgressSuccess = Color(0xFF46D369)
-
 
 private data class DownloadItem(
     val downloadId: Long,
@@ -78,8 +78,8 @@ private data class DownloadItem(
 @Composable
 fun DownloadsScreen() {
     val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
     var downloads by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
-
     var previousBytesMap by remember { mutableStateOf(mapOf<Long, Long>()) }
 
     // Refresh download states every 1 second for accurate speed measurement
@@ -87,7 +87,7 @@ fun DownloadsScreen() {
         while (true) {
             val nextDownloads = loadDownloads(context)
             val newPreviousBytes = mutableMapOf<Long, Long>()
-            
+
             downloads = nextDownloads.map { item ->
                 val prevBytes = previousBytesMap[item.downloadId] ?: item.downloadedBytes
                 val speed = if (item.status == Status.RUNNING) {
@@ -106,46 +106,45 @@ fun DownloadsScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A0A20), BgDeep, Color(0xFF050514))
-                )
-            )
+            .background(colors.bgGradient)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Title with count badge
+            // Title with tabular count badge
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp),
+                    .padding(
+                        start = SpyTubeSpacing.lg,
+                        end = SpyTubeSpacing.lg,
+                        top = SpyTubeSpacing.md,
+                        bottom = SpyTubeSpacing.md
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Downloads",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    style = androidx.compose.ui.text.TextStyle(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(TextPrimary, AccentCyan.copy(alpha = 0.8f))
-                        )
-                    )
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold
                 )
                 if (downloads.isNotEmpty()) {
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(SpyTubeSpacing.sm))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AccentCyan.copy(alpha = 0.15f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .clip(SpyTubeRadius.sm)
+                            .background(Color(0x1AE50914))
+                            .border(0.5.dp, colors.accentRed.copy(alpha = 0.4f), SpyTubeRadius.sm)
+                            .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.5f)
+                            .padding(horizontal = SpyTubeSpacing.sm, vertical = SpyTubeSpacing.xxs)
                     ) {
                         Text(
                             text = "${downloads.size}",
-                            color = AccentCyan,
-                            fontSize = 13.sp,
+                            color = colors.accentRed,
+                            style = MaterialTheme.typography.bodyMedium.tabularNums(),
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -153,7 +152,6 @@ fun DownloadsScreen() {
             }
 
             if (downloads.isEmpty()) {
-                // Empty state
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -161,40 +159,51 @@ fun DownloadsScreen() {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .padding(horizontal = 40.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(SurfaceGlass)
-                            .border(0.5.dp, GlassBorder, RoundedCornerShape(20.dp))
-                            .padding(32.dp)
+                            .padding(horizontal = SpyTubeSpacing.xxl)
+                            .clip(SpyTubeRadius.xl)
+                            .background(Color(0xD9121218))
+                            .border(0.8.dp, Color(0x28FFFFFF), SpyTubeRadius.xl)
+                            .refractiveEdge(cornerRadius = 24.dp, peakAlpha = 0.5f)
+                            .padding(horizontal = 32.dp, vertical = 40.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = AccentCyan.copy(alpha = 0.6f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x1AE50914))
+                                .border(1.dp, Color(0x33E50914), CircleShape)
+                                .refractiveEdge(isCircle = true, peakAlpha = 0.6f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = colors.accentRed,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(SpyTubeSpacing.lg))
                         Text(
                             text = "No downloads yet",
-                            color = TextPrimary,
-                            fontSize = 18.sp,
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(SpyTubeSpacing.xs))
                         Text(
-                            text = "Downloaded movies will appear here",
-                            color = TextMuted,
-                            fontSize = 13.sp
+                            text = "Downloaded movies and episodes will appear here with offline access",
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = SpyTubeSpacing.lg, vertical = 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    // Active downloads first
                     val (active, rest) = downloads.partition {
                         it.status == Status.RUNNING || it.status == Status.QUEUED || it.status == Status.PAUSED
                     }
@@ -204,36 +213,32 @@ fun DownloadsScreen() {
 
                     if (active.isNotEmpty()) {
                         item {
-                            SectionHeader("DOWNLOADING", AccentCyan, active.size)
+                            SectionHeader("DOWNLOADING", colors.accentRed, active.size)
                         }
                         items(active, key = { it.downloadId }) { item ->
                             DownloadCard(
                                 item = item,
                                 onPlay = null,
                                 onRemove = {
-                                    PRDownloader.cancel(item.downloadId.toInt())
-                                    HiCineDownloadManager.removeDownload(context, item.downloadId)
+                                    HiCineDownloadManager.removeDownloadAndFile(context, item.downloadId)
                                     downloads = loadDownloads(context)
                                 },
                                 onPause = {
                                     PRDownloader.pause(item.downloadId.toInt())
+                                    HiCineDownloadManager.checkAndStopServiceIfIdle(context)
                                     downloads = loadDownloads(context)
                                 },
                                 onResume = {
                                     val realStatus = PRDownloader.getStatus(item.downloadId.toInt())
-                                    if (item.status == Status.FAILED) {
-                                        android.widget.Toast.makeText(context, "Refreshing link...", android.widget.Toast.LENGTH_SHORT).show()
-                                        HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
-                                    } else if (realStatus == Status.UNKNOWN) {
+                                    if (realStatus == Status.PAUSED) {
+                                        PRDownloader.resume(item.downloadId.toInt())
+                                        com.spytube.app.services.DownloadForegroundService.start(context, item.title)
+                                    } else {
+                                        Toast.makeText(context, "Resuming download...", Toast.LENGTH_SHORT).show()
                                         val resumed = HiCineDownloadManager.resumeOldLink(context, item.downloadId)
                                         if (!resumed) {
-                                            android.widget.Toast.makeText(context, "Refreshing link...", android.widget.Toast.LENGTH_SHORT).show()
                                             HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
-                                        } else {
-                                            android.widget.Toast.makeText(context, "Resuming...", android.widget.Toast.LENGTH_SHORT).show()
                                         }
-                                    } else {
-                                        PRDownloader.resume(item.downloadId.toInt())
                                     }
                                     downloads = loadDownloads(context)
                                 }
@@ -243,7 +248,7 @@ fun DownloadsScreen() {
 
                     if (completed.isNotEmpty()) {
                         item {
-                            SectionHeader("READY TO PLAY", ProgressSuccess, completed.size)
+                            SectionHeader("READY TO PLAY", colors.accentGreen, completed.size)
                         }
                         items(completed, key = { it.downloadId }) { item ->
                             SwipeToDeleteCard(
@@ -266,26 +271,28 @@ fun DownloadsScreen() {
 
                     if (failed.isNotEmpty()) {
                         item {
-                            SectionHeader("FAILED", AccentRed, failed.size)
+                            SectionHeader("FAILED", colors.accentRed, failed.size)
                         }
                         items(failed, key = { it.downloadId }) { item ->
                             DownloadCard(
                                 item = item,
                                 onPlay = null,
                                 onRemove = {
-                                    HiCineDownloadManager.removeDownload(context, item.downloadId)
+                                    HiCineDownloadManager.removeDownloadAndFile(context, item.downloadId)
                                     downloads = loadDownloads(context)
                                 },
                                 onResume = {
-                                    android.widget.Toast.makeText(context, "Refreshing link...", android.widget.Toast.LENGTH_SHORT).show()
-                                    HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
+                                    Toast.makeText(context, "Retrying download...", Toast.LENGTH_SHORT).show()
+                                    val resumed = HiCineDownloadManager.resumeOldLink(context, item.downloadId)
+                                    if (!resumed) {
+                                        HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
+                                    }
                                     downloads = loadDownloads(context)
                                 }
                             )
                         }
                     }
 
-                    // Bottom padding for nav bar
                     item { Spacer(Modifier.height(120.dp)) }
                 }
             }
@@ -296,74 +303,98 @@ fun DownloadsScreen() {
 @Composable
 private fun SectionHeader(title: String, color: Color, count: Int) {
     Row(
-        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+        modifier = Modifier.padding(top = SpyTubeSpacing.sm, bottom = SpyTubeSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            title,
-            color = color,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.5.sp
-        )
-        Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(20.dp)
+                .clip(SpyTubeRadius.sm)
+                .background(Color(0x18FFFFFF))
+                .border(0.5.dp, Color(0x22FFFFFF), SpyTubeRadius.sm)
+                .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.4f)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = title,
+                    color = color,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+            }
+        }
+        Spacer(Modifier.width(SpyTubeSpacing.sm))
+        Box(
+            modifier = Modifier
+                .height(22.dp)
+                .defaultMinSize(minWidth = 22.dp)
                 .clip(CircleShape)
-                .background(color.copy(alpha = 0.15f)),
+                .background(color.copy(alpha = 0.16f))
+                .border(0.5.dp, color.copy(alpha = 0.35f), CircleShape)
+                .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                "$count",
+                text = "$count",
                 color = color,
-                fontSize = 10.sp,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
                 fontWeight = FontWeight.Bold
             )
         }
     }
 }
 
+/**
+ * Velocity-preserving swipe-to-delete card with mid-flight interruption and rubber-band damping.
+ * Quick left flicks (< -900 px/s) commit deletion without forcing a slow full-width drag.
+ */
 @Composable
 private fun SwipeToDeleteCard(
     onDelete: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    val animatedOffset by animateFloatAsState(
-        targetValue = offsetX,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 300f),
-        label = "swipe"
-    )
-    val deleteThreshold = -200f
+    val colors = LocalSpyTubeColors.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val offsetAnim = remember { Animatable(0f) }
+    var rawDrag by remember { mutableFloatStateOf(0f) }
+    val deleteThreshold = -180f
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        // Delete background
-        if (offsetX < -20f) {
+        if (offsetAnim.value < -16f) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .matchParentSize()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(AccentRed.copy(alpha = 0.2f)),
+                    .clip(SpyTubeRadius.lg)
+                    .background(colors.accentRed.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Row(
-                    modifier = Modifier.padding(end = 20.dp),
+                    modifier = Modifier.padding(end = SpyTubeSpacing.xl),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         Icons.Rounded.Delete,
                         contentDescription = "Delete",
-                        tint = AccentRed,
+                        tint = colors.accentRed,
                         modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(SpyTubeSpacing.sm))
                     Text(
-                        "Delete",
-                        color = AccentRed,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        text = "Delete",
+                        color = colors.accentRed,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -371,17 +402,45 @@ private fun SwipeToDeleteCard(
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                .offset { IntOffset(offsetAnim.value.roundToInt(), 0) }
                 .pointerInput(Unit) {
+                    val velocityTracker = VelocityTracker()
                     detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (offsetX < deleteThreshold) {
-                                onDelete()
-                            }
-                            offsetX = 0f
+                        onDragStart = {
+                            velocityTracker.resetTracking()
+                            rawDrag = offsetAnim.value
+                            scope.launch { offsetAnim.stop() }
                         },
-                        onHorizontalDrag = { _, dragAmount ->
-                            offsetX = (offsetX + dragAmount).coerceIn(-300f, 0f)
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            rawDrag = (rawDrag + dragAmount).coerceAtMost(0f)
+                            val damped = if (rawDrag < deleteThreshold) {
+                                deleteThreshold - rubberBand(-(rawDrag - deleteThreshold), 180f)
+                            } else {
+                                rawDrag
+                            }
+                            scope.launch { offsetAnim.snapTo(damped) }
+                        },
+                        onDragEnd = {
+                            val velocityX = velocityTracker.calculateVelocity().x
+                            scope.launch {
+                                if (offsetAnim.value < deleteThreshold || velocityX < -900f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    offsetAnim.animateTo(
+                                        targetValue = -size.width.toFloat(),
+                                        animationSpec = SpyTubeMotion.SheetMomentumSpring,
+                                        initialVelocity = velocityX
+                                    )
+                                    onDelete()
+                                } else {
+                                    offsetAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = SpyTubeMotion.SheetMomentumSpring,
+                                        initialVelocity = velocityX
+                                    )
+                                }
+                            }
                         }
                     )
                 }
@@ -400,68 +459,93 @@ private fun DownloadCard(
     onResume: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val imageLoader = remember {
-        coil.ImageLoader.Builder(context)
-            .build()
-    }
+    val colors = LocalSpyTubeColors.current
+    val reducedMotion = rememberReducedMotion()
+    val imageLoader = remember { coil.ImageLoader.Builder(context).build() }
+
     val isRunning = item.status == Status.RUNNING
     val isPending = item.status == Status.QUEUED
     val isComplete = item.status == Status.COMPLETED
     val isFailed = item.status == Status.FAILED || item.status == Status.CANCELLED || item.status == Status.UNKNOWN
     val isPaused = item.status == Status.PAUSED
 
-    // Pulse animation for active downloads
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-
-    // Animated gradient offset for progress bar
-    val gradientOffset by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "gradient_offset"
-    )
+    val pulseAlpha: Float
+    val gradientOffset: Float
+    if (reducedMotion || !isRunning) {
+        pulseAlpha = 1f
+        gradientOffset = 0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "downloadPulse")
+        val animatedPulse by infiniteTransition.animateFloat(
+            initialValue = 0.65f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_alpha"
+        )
+        val animatedGrad by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "gradient_offset"
+        )
+        pulseAlpha = animatedPulse
+        gradientOffset = animatedGrad
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceGlass)
+            .clip(SpyTubeRadius.lg)
+            .background(Color(0xD9101016))
             .border(
-                0.5.dp,
-                if (isRunning) AccentCyan.copy(alpha = 0.15f * pulseAlpha)
-                else GlassBorder,
-                RoundedCornerShape(14.dp)
+                0.8.dp,
+                if (isRunning) Brush.linearGradient(
+                    listOf(
+                        Color(0xFFE50914).copy(alpha = 0.75f * pulseAlpha),
+                        Color(0x2AFFFFFF)
+                    )
+                )
+                else Brush.verticalGradient(
+                    listOf(
+                        Color(0x35FFFFFF),
+                        Color(0x12FFFFFF)
+                    )
+                ),
+                SpyTubeRadius.lg
             )
+            .refractiveEdge(cornerRadius = 16.dp, peakAlpha = 0.45f)
             .then(
                 if (isComplete && onPlay != null) {
-                    Modifier.clickable(onClick = onPlay)
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onPlay
+                    )
                 } else Modifier
             )
-            .padding(vertical = 12.dp, horizontal = 14.dp)
+            .padding(all = 14.dp)
     ) {
+        // TOP ROW: Thumbnail + Details (Title & Badges)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Play / Status icon / Thumbnail
+            // Strict 16:9 thumbnail with glass border
             Box(
                 modifier = Modifier
-                    .width(110.dp)
+                    .width(105.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.3f)),
+                    .clip(SpyTubeRadius.sm)
+                    .background(Color(0x33000000))
+                    .border(0.5.dp, Color(0x30FFFFFF), SpyTubeRadius.sm)
+                    .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.35f),
                 contentAlignment = Alignment.Center
             ) {
                 if (item.posterUrl != null) {
@@ -471,18 +555,16 @@ private fun DownloadCard(
                             .crossfade(true)
                             .build(),
                         contentDescription = null,
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         imageLoader = imageLoader
                     )
                 }
 
-                // Dark overlay for completed items
                 if (isComplete) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+                    Box(modifier = Modifier.fillMaxSize().background(Black.copy(alpha = 0.35f)))
                 }
 
-                // Status Icon centered on thumbnail
                 Icon(
                     imageVector = when {
                         isComplete -> Icons.Rounded.PlayArrow
@@ -497,23 +579,21 @@ private fun DownloadCard(
                         else -> "Downloading"
                     },
                     tint = when {
-                        isComplete -> Color.White.copy(alpha = 0.85f)
-                        isFailed -> AccentRed
-                        isPaused -> AccentAmber
-                        else -> AccentCyan.copy(alpha = if (isRunning) pulseAlpha else 0.7f)
+                        isComplete -> White
+                        isFailed -> Color(0xFFFF5252)
+                        isPaused -> Color(0xFFFFD54F)
+                        else -> Color(0xFFFF5252).copy(alpha = if (isRunning) pulseAlpha else 0.85f)
                     },
-                    modifier = Modifier.size(if (isComplete) 32.dp else 28.dp)
+                    modifier = Modifier.size(if (isComplete) 30.dp else 26.dp)
                 )
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
 
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 var cleanTitle = item.title
                 var seBadge = ""
-                
+
                 val m1 = Regex("^S(\\d+)\\s*E(\\d+)\\s*•\\s*(.*)$").find(item.title)
                 val m2 = Regex("^(.*)\\s*S(\\d+)E(\\d+)$").find(item.title)
                 if (m1 != null) {
@@ -524,94 +604,89 @@ private fun DownloadCard(
                     cleanTitle = m2.groupValues[1].trim()
                 }
 
-                // Title
                 Text(
-                    text = cleanTitle,
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = cleanTitle.ifBlank { "Untitled" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 20.sp
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(Modifier.height(6.dp))
 
-                // Metadata row (Quality, Size, S/E, Status)
                 @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Status badge for active downloads
-                    if (!isComplete) {
-                        val (statusText, statusColor) = when {
-                            isRunning -> "LIVE" to AccentCyan
-                            isPaused -> "PAUSED" to AccentAmber
-                            isFailed -> "FAILED" to AccentRed
-                            isPending -> "QUEUED" to TextMuted
-                            else -> "" to TextMuted
+                    // Quality badge: Solid vibrant red with white text for unmistakable readability
+                    if (item.quality.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(SpyTubeRadius.xs)
+                                .background(Color(0xFFE50914))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = item.quality,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                fontWeight = FontWeight.Black
+                            )
                         }
-                        if (statusText.isNotEmpty()) {
+                    }
+
+                    if (seBadge.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(SpyTubeRadius.xs)
+                                .background(Color(0x28FFFFFF))
+                                .border(0.5.dp, Color(0x40FFFFFF), SpyTubeRadius.xs)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = seBadge,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!isComplete) {
+                        val (statusText, statusBg, statusBorder, statusTextCol) = when {
+                            isRunning -> listOf("DOWNLOADING", Color(0x33E50914), Color(0x66E50914), Color(0xFFFF5252))
+                            isPaused -> listOf("PAUSED", Color(0x33FFA000), Color(0x66FFA000), Color(0xFFFFD54F))
+                            isFailed -> listOf("FAILED", Color(0x33FF1744), Color(0x66FF1744), Color(0xFFFF6E6E))
+                            isPending -> listOf("QUEUED", Color(0x28FFFFFF), Color(0x40FFFFFF), Color(0xFFEEEEEE))
+                            else -> listOf("", Color.Transparent, Color.Transparent, Color.Transparent)
+                        }
+                        if ((statusText as String).isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(statusColor.copy(alpha = 0.15f))
+                                    .clip(SpyTubeRadius.xs)
+                                    .background(statusBg as Color)
+                                    .border(0.5.dp, statusBorder as Color, SpyTubeRadius.xs)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = statusText,
-                                    color = statusColor,
-                                    fontSize = 9.sp,
+                                    color = statusTextCol as Color,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 1.sp
+                                    letterSpacing = 0.5.sp
                                 )
                             }
                         }
                     }
 
-                    // S/E Badge
-                    if (seBadge.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(BadgeBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = seBadge,
-                                color = TextPrimary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-
-                    // Quality pill
-                    if (item.quality.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(BadgeBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = item.quality,
-                                color = AccentCyan,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-
-                    // Size
                     if (item.size.isNotEmpty()) {
                         Text(
                             text = item.size,
-                            color = TextMuted,
-                            fontSize = 12.sp,
+                            color = Color(0xFFB8B8D0),
+                            style = MaterialTheme.typography.labelMedium.tabularNums(),
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             modifier = Modifier.align(Alignment.CenterVertically)
                         )
@@ -620,173 +695,211 @@ private fun DownloadCard(
             }
         }
 
-        // Active downloads section (Progress bar + Buttons)
+        // ACTIVE / PAUSED / FAILED SECTION: Full-Width Metrics + Progress + Controls Row
         if (isRunning || isPending || isPaused || isFailed) {
-            Spacer(Modifier.height(14.dp))
-            
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Progress area
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Downloaded / Total bytes
-                        val downloadedStr = formatBytes(item.downloadedBytes)
-                        val totalStr = if (item.totalBytes > 0) formatBytes(item.totalBytes) else item.size
-                        Text(
-                            text = if (item.totalBytes > 0 || item.downloadedBytes > 0) "$downloadedStr / $totalStr" else "",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-
-                        // Speed + ETA
-                        if (isRunning && item.downloadSpeed > 0) {
-                            val speedStr = if (item.downloadSpeed > 1024 * 1024) {
-                                String.format("%.1f MB/s", item.downloadSpeed / (1024f * 1024f))
-                            } else {
-                                String.format("%.0f KB/s", item.downloadSpeed / 1024f)
-                            }
-                            val remaining = item.totalBytes - item.downloadedBytes
-                            val etaStr = if (remaining > 0 && item.downloadSpeed > 0) {
-                                val etaSec = remaining / item.downloadSpeed
-                                when {
-                                    etaSec < 60 -> " · ${etaSec}s"
-                                    etaSec < 3600 -> " · ${etaSec / 60}m ${etaSec % 60}s"
-                                    else -> " · ${etaSec / 3600}h ${(etaSec % 3600) / 60}m"
-                                }
-                            } else ""
-                            Text(
-                                text = "$speedStr$etaStr",
-                                color = AccentCyan.copy(alpha = 0.8f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        } else if (isPaused) {
-                            Text(
-                                text = "${item.progress}%",
-                                color = AccentAmber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else if (isFailed) {
-                            Text(
-                                text = "Tap refresh to retry",
-                                color = AccentRed.copy(alpha = 0.7f),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    // Progress bar with animated gradient
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(ProgressBg)
-                    ) {
-                        val progressGradient = if (isRunning) {
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    AccentPurple,
-                                    AccentCyan,
-                                    AccentPurple
-                                ),
-                                startX = -200f + gradientOffset * 600f,
-                                endX = 200f + gradientOffset * 600f
-                            )
-                        } else if (isPaused) {
-                            Brush.horizontalGradient(
-                                colors = listOf(AccentAmber.copy(alpha = 0.7f), AccentAmber)
-                            )
-                        } else {
-                            Brush.horizontalGradient(
-                                colors = listOf(AccentRed.copy(alpha = 0.5f), AccentRed)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(fraction = item.progress / 100f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(progressGradient)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(16.dp))
-
-                // Action Buttons
-                if (isRunning && onPause != null) {
-                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Pause,
-                            contentDescription = "Pause",
-                            tint = AccentCyan,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                } else if (isPaused && onResume != null) {
-                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Resume",
-                            tint = ProgressSuccess,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                } else if (isFailed && onResume != null) {
-                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Retry",
-                            tint = AccentRed,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                
-                Spacer(Modifier.width(8.dp))
-
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Delete",
-                        tint = TextMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        } 
-        
-        // Completed downloads section (Export + Delete buttons)
-        else if (isComplete) {
             Spacer(Modifier.height(12.dp))
+
+            // Row 1: Metrics & Speed / ETA (Full width, no button crowding)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // File size on the left
+                val downloadedStr = formatBytes(item.downloadedBytes)
+                val totalStr = if (item.totalBytes > 0) formatBytes(item.totalBytes) else item.size
                 Text(
-                    text = if (item.downloadedBytes > 0) formatBytes(item.downloadedBytes) else item.size,
-                    color = TextMuted,
-                    fontSize = 12.sp
+                    text = if (item.totalBytes > 0 || item.downloadedBytes > 0) "$downloadedStr / $totalStr" else "",
+                    color = Color(0xFFE0E0E0),
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                    fontWeight = FontWeight.Medium
                 )
 
-                Row {
+                if (isRunning && item.downloadSpeed > 0) {
+                    val speedStr = if (item.downloadSpeed > 1024 * 1024) {
+                        String.format("%.1f MB/s", item.downloadSpeed / (1024f * 1024f))
+                    } else {
+                        String.format("%.0f KB/s", item.downloadSpeed / 1024f)
+                    }
+                    val remaining = item.totalBytes - item.downloadedBytes
+                    val etaStr = if (remaining > 0 && item.downloadSpeed > 0) {
+                        val etaSec = remaining / item.downloadSpeed
+                        when {
+                            etaSec < 60 -> " · ${etaSec}s"
+                            etaSec < 3600 -> " · ${etaSec / 60}m ${etaSec % 60}s"
+                            else -> " · ${etaSec / 3600}h ${(etaSec % 3600) / 60}m"
+                        }
+                    } else ""
+                    Text(
+                        text = "$speedStr$etaStr",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        fontWeight = FontWeight.Bold
+                    )
+                } else if (isPaused) {
+                    Text(
+                        text = "${item.progress}%",
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        fontWeight = FontWeight.Bold
+                    )
+                } else if (isFailed) {
+                    Text(
+                        text = "Failed · Tap retry",
+                        color = Color(0xFFFF6E6E),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Row 2: Full-Width Sleek Progress Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x28FFFFFF))
+                    .border(0.3.dp, Color(0x18FFFFFF), CircleShape)
+            ) {
+                val progressGradient = when {
+                    isRunning -> Brush.horizontalGradient(
+                        colors = listOf(Color(0xFFE50914), Color(0xFFFF4D4D), Color(0xFFFF8A80)),
+                        startX = -200f + gradientOffset * 600f,
+                        endX = 200f + gradientOffset * 600f
+                    )
+                    isPaused -> Brush.horizontalGradient(
+                        colors = listOf(Color(0xFFFFB300), Color(0xFFFFD54F))
+                    )
+                    else -> Brush.horizontalGradient(
+                        colors = listOf(Color(0xFFFF5252), Color(0xFFFF8A80))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction = (item.progress / 100f).coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(progressGradient)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Row 3: Dedicated Controls Row (Status Info on Left, Circular Action Buttons on Right)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isRunning -> Color(0xFFE50914)
+                                    isPaused -> Color(0xFFFFB300)
+                                    else -> Color(0xFFFF5252)
+                                }
+                            )
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isRunning -> "${item.progress}% downloading"
+                            isPaused -> "${item.progress}% paused"
+                            else -> "Download paused"
+                        },
+                        color = Color(0xFFB8B8D0),
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isRunning && onPause != null) {
+                        IconButton(
+                            onClick = onPause,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x22FFFFFF))
+                                .border(0.6.dp, Color(0x35FFFFFF), CircleShape)
+                                .refractiveEdge(isCircle = true, peakAlpha = 0.4f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = "Pause download",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else if ((isPaused || isFailed) && onResume != null) {
+                        IconButton(
+                            onClick = onResume,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x2E46D369))
+                                .border(0.6.dp, Color(0x6646D369), CircleShape)
+                                .refractiveEdge(isCircle = true, peakAlpha = 0.45f)
+                        ) {
+                            Icon(
+                                imageVector = if (isFailed) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isFailed) "Retry" else "Resume",
+                                tint = Color(0xFF46D369),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
-                        onClick = { 
+                        onClick = onRemove,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x1AFFFFFF))
+                            .border(0.6.dp, Color(0x26FFFFFF), CircleShape)
+                            .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Delete download",
+                            tint = Color(0xFFFF7A7A),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        } else if (isComplete) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF46D369))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (item.downloadedBytes > 0) formatBytes(item.downloadedBytes) else item.size,
+                        color = Color(0xFFB8B8D0),
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(
+                        onClick = {
                             try {
                                 @Suppress("DEPRECATION")
                                 val file = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), item.fileName)
@@ -797,31 +910,39 @@ private fun DownloadCard(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(shareIntent, "Export Video"))
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                                 Toast.makeText(context, "Cannot export file", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x1EFFFFFF))
+                            .border(0.6.dp, Color(0x28FFFFFF), CircleShape)
+                            .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
-                            contentDescription = "Export",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(20.dp)
+                            contentDescription = "Export video",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    
-                    Spacer(Modifier.width(8.dp))
-                    
+
                     IconButton(
                         onClick = onRemove,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x1AFFFFFF))
+                            .border(0.6.dp, Color(0x26FFFFFF), CircleShape)
+                            .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Delete",
-                            tint = TextMuted,
-                            modifier = Modifier.size(20.dp)
+                            contentDescription = "Delete video",
+                            tint = Color(0xFFFF7A7A),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -843,7 +964,6 @@ private fun formatBytes(bytes: Long): String {
 
 // ── Play downloaded file ───────────────────────────────────────────
 
-
 private fun playDownloadedFile(context: Context, item: DownloadItem) {
     try {
         @Suppress("DEPRECATION")
@@ -852,38 +972,51 @@ private fun playDownloadedFile(context: Context, item: DownloadItem) {
             item.fileName
         )
         if (file.exists()) {
-            val intent = Intent(context, com.spytube.app.CinefyPlayerActivity::class.java).apply {
+            if (item.fileName.endsWith(".zip", ignoreCase = true)) {
+                try {
+                    val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.provider",
+                        file
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(contentUri, "application/zip")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Saved to Downloads: ${file.name}", Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+            val meta = HiCineDownloadManager.getDownloadMeta(context, item.downloadId)
+            val isTv = meta["isTv"]?.toBoolean() ?: false
+            val tmdbId = meta["tmdbId"] ?: ""
+            val season = meta["season"]?.toIntOrNull() ?: 1
+            val episode = meta["episode"]?.toIntOrNull() ?: 1
+
+            val intent = Intent(context, com.spytube.app.PlayerActivity::class.java).apply {
                 putExtra("title", item.title)
-                putExtra("localUri", file.toURI().toString())
+                putExtra("localUri", android.net.Uri.fromFile(file).toString())
+                putExtra("isTv", isTv)
+                putExtra("tmdbId", tmdbId)
+                putExtra("mediaId", tmdbId)
+                putExtra("season", season)
+                putExtra("episode", episode)
             }
             context.startActivity(intent)
         } else {
             Toast.makeText(context, "File not found — may have been deleted", Toast.LENGTH_SHORT).show()
         }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         Toast.makeText(context, "No video player found", Toast.LENGTH_SHORT).show()
     }
 }
 
 // ── Delete downloaded file + tracking record ───────────────────────
 
-
 private fun deleteDownloadedFile(context: Context, item: DownloadItem) {
-    try {
-        // Remove from PRDownloader
-        PRDownloader.cancel(item.downloadId.toInt())
-
-        // Also delete the physical file if it still exists
-        @Suppress("DEPRECATION")
-        val file = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            item.fileName
-        )
-        if (file.exists()) file.delete()
-    } catch (_: Exception) {}
-
-    // Remove tracking record
-    HiCineDownloadManager.removeDownload(context, item.downloadId)
+    HiCineDownloadManager.removeDownloadAndFile(context, item.downloadId)
     Toast.makeText(context, "Deleted: ${item.title}", Toast.LENGTH_SHORT).show()
 }
 
@@ -908,7 +1041,7 @@ private fun loadDownloads(context: Context): List<DownloadItem> {
 
     return ids.mapNotNull { downloadId ->
         val meta = HiCineDownloadManager.getDownloadMeta(context, downloadId)
-        
+
         var status = PRDownloader.getStatus(downloadId.toInt())
         val totalBytes = parseSizeToBytes(meta["size"] ?: "")
 
@@ -924,18 +1057,24 @@ private fun loadDownloads(context: Context): List<DownloadItem> {
         )
         val downloadedBytes = if (file.exists()) file.length() else if (tempFile.exists()) tempFile.length() else 0L
 
-        if (status == Status.UNKNOWN) {
-            if (file.exists() && downloadedBytes >= totalBytes * 0.99) {
+        if (status == Status.UNKNOWN || status == Status.FAILED) {
+            if (file.exists() && (totalBytes == 0L || downloadedBytes >= totalBytes * 0.90)) {
                 status = Status.COMPLETED
             } else if (tempFile.exists()) {
                 status = Status.PAUSED
             } else if (!file.exists()) {
-                HiCineDownloadManager.removeDownload(context, downloadId)
-                return@mapNotNull null
+                if (status == Status.UNKNOWN) {
+                    HiCineDownloadManager.removeDownload(context, downloadId)
+                    return@mapNotNull null
+                }
             }
         }
 
-        val progress = if (totalBytes > 0) ((downloadedBytes * 100) / totalBytes).toInt() else 0
+        val progress = if (status == Status.COMPLETED) {
+            100
+        } else if (totalBytes > 0) {
+            ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+        } else 0
 
         DownloadItem(
             downloadId = downloadId,

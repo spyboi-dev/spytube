@@ -2,33 +2,39 @@ package com.spytube.app.ui.components
 
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,122 +42,125 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.spytube.app.models.CinefyCache
 import com.spytube.app.models.FavoritesManager
 import com.spytube.app.models.MediaItem
+import com.spytube.app.ui.theme.Black
+import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.pressableScale
+import com.spytube.app.ui.theme.tabularNums
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GlassMediaCard(
     mediaItem: MediaItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-
-    // Skip rendering if no poster image available
-    if (mediaItem.posterPath.isNullOrEmpty()) return
-
+    val haptic = LocalHapticFeedback.current
+    val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    
-    val scale = animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.375f, stiffness = 400f),
-        label = "bounce"
-    )
-    // Animated elevation + border glow on press
-    val elevation by animateDpAsState(
-        targetValue = if (isPressed) 24.dp else 4.dp,
-        animationSpec = spring(stiffness = 400f), label = "elev"
-    )
-    val borderAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.35f else 0.1f,
-        animationSpec = spring(stiffness = 400f), label = "border"
-    )
+    var imageLoadFailed by remember(mediaItem.posterPath) { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
-            .width(130.dp)
-            .padding(end = 12.dp, bottom = 12.dp)
-            .graphicsLayer {
-                clip = true
-                scaleX = scale.value
-                scaleY = scale.value
-            }
+        modifier = modifier
+            .width(128.dp)
+            .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
+                role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val added = FavoritesManager.toggleFavorite(context, mediaItem)
                     val msg = if (added) "Added to My List" else "Removed from My List"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             )
     ) {
-        // Poster Image Container
+        // True 2:3 Poster Container (#141414 elevated surface + crisp hairline)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
-                .shadow(elevation = elevation, shape = RoundedCornerShape(12.dp), spotColor = Color.Black)
-                .clip(RoundedCornerShape(12.dp))
+                .aspectRatio(2f / 3f)
+                .shadow(elevation = 6.dp, shape = SpyTubeRadius.md, spotColor = Black)
+                .clip(SpyTubeRadius.md)
+                .background(colors.cardBg)
+                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
                 .refractiveEdge(cornerRadius = 12.dp)
         ) {
-            // Full quality poster with caching
-            val imageModel = remember(mediaItem.posterPath) {
-                ImageRequest.Builder(context)
-                    .data("https://image.tmdb.org/t/p/w500" + mediaItem.posterPath)
-                    .crossfade(true)
-                    .memoryCacheKey("poster_" + mediaItem.id)
-                    .build()
+            if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
+                val imageModel = remember(mediaItem.posterPath) {
+                    ImageRequest.Builder(context)
+                        .data("https://image.tmdb.org/t/p/w500" + mediaItem.posterPath)
+                        .crossfade(200)
+                        .memoryCacheKey("poster_" + mediaItem.id)
+                        .build()
+                }
+
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = mediaItem.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    onError = { imageLoadFailed = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                // Worst-case fallback for missing / 404 posters
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(SpyTubeSpacing.md),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.height(SpyTubeSpacing.sm))
+                    Text(
+                        text = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            AsyncImage(
-                model = imageModel,
-                contentDescription = mediaItem.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            
             // Gradient overlay at bottom of poster
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(52.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0x80000000))
+                            colors = listOf(Color.Transparent, Black.copy(alpha = 0.55f))
                         )
                     )
             )
         }
 
-        // Rating & Title
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 8.dp, start = 4.dp)
-        ) {
-            Text(
-                text = "★",
-                color = Color(0xFFFFD700),
-                fontSize = 13.sp
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = mediaItem.rating,
-                color = Color(0xFFF0F0FF), // Bright white rating
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.1).sp
-            )
-            Text(
-                text = " • ${mediaItem.year}",
-                color = Color(0xFFB3B3CC), // Apple muted secondary
-                fontSize = 12.sp,
-                letterSpacing = (-0.1).sp
-            )
-        }
+        // Title (1-line clamped) + Tabular Rating/Year metadata
+        Text(
+            text = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
+            color = colors.textPrimary,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = SpyTubeSpacing.sm, start = SpyTubeSpacing.xxs, end = SpyTubeSpacing.xxs)
+        )
+        CardMetaRow(mediaItem = mediaItem)
     }
 }
 
@@ -161,74 +170,61 @@ fun GlassMediaCard(
 fun Top10NumberedCard(
     mediaItem: MediaItem,
     rank: Int,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-
-    // Skip rendering if no poster image available
-    if (mediaItem.posterPath.isNullOrEmpty()) return
-
+    val haptic = LocalHapticFeedback.current
+    val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    
-    val scale = animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.375f, stiffness = 400f),
-        label = "bounce"
-    )
-    val elevation by animateDpAsState(
-        targetValue = if (isPressed) 24.dp else 4.dp,
-        animationSpec = spring(stiffness = 400f), label = "elev"
-    )
-    val borderAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.35f else 0.1f,
-        animationSpec = spring(stiffness = 400f), label = "border"
-    )
+    var imageLoadFailed by remember(mediaItem.posterPath) { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
-            .width(140.dp)
-            .padding(end = 12.dp, bottom = 4.dp)
-            .graphicsLayer {
-                clip = true
-                scaleX = scale.value
-                scaleY = scale.value
-            }
+        modifier = modifier
+            .width(136.dp)
+            .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
+                role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val added = FavoritesManager.toggleFavorite(context, mediaItem)
                     val msg = if (added) "Added to My List" else "Removed from My List"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             )
     ) {
-        // Poster with number INSIDE
+        // True 2:3 Poster with unified 12.dp clip & refractiveEdge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
-                .shadow(elevation = elevation, shape = RoundedCornerShape(12.dp), spotColor = Color.Black)
-                .clip(RoundedCornerShape(12.dp))
-                .refractiveEdge(cornerRadius = 14.dp)
+                .aspectRatio(2f / 3f)
+                .shadow(elevation = 6.dp, shape = SpyTubeRadius.md, spotColor = Black)
+                .clip(SpyTubeRadius.md)
+                .background(colors.cardBg)
+                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
+                .refractiveEdge(cornerRadius = 12.dp)
         ) {
-            val imageModel = remember(mediaItem.posterPath) {
-                ImageRequest.Builder(context)
-                    .data("https://image.tmdb.org/t/p/w500" + mediaItem.posterPath)
-                    .crossfade(true)
-                    .memoryCacheKey("poster_" + mediaItem.id)
-                    .build()
+            if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
+                val imageModel = remember(mediaItem.posterPath) {
+                    ImageRequest.Builder(context)
+                        .data("https://image.tmdb.org/t/p/w500" + mediaItem.posterPath)
+                        .crossfade(200)
+                        .memoryCacheKey("poster_" + mediaItem.id)
+                        .build()
+                }
+
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = mediaItem.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    onError = { imageLoadFailed = true },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            AsyncImage(
-                model = imageModel,
-                contentDescription = mediaItem.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            
             // Bottom gradient for title text contrast
             Box(
                 modifier = Modifier
@@ -239,30 +235,30 @@ fun Top10NumberedCard(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.6f),
-                                Color.Black.copy(alpha = 0.85f)
+                                Black.copy(alpha = 0.6f),
+                                Black.copy(alpha = 0.85f)
                             )
                         )
                     )
             )
             Text(
                 text = rank.toString(),
-                color = Color.White,
+                color = White,
                 fontSize = 38.sp,
                 fontWeight = FontWeight.Black,
-                style = androidx.compose.ui.text.TextStyle(
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.6f),
-                        offset = androidx.compose.ui.geometry.Offset(1f, 2f),
+                style = MaterialTheme.typography.headlineLarge.tabularNums().copy(
+                    shadow = Shadow(
+                        color = Black.copy(alpha = 0.6f),
+                        offset = Offset(1f, 2f),
                         blurRadius = 6f
                     )
                 ),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 10.dp, top = 8.dp)
+                    .padding(start = 10.dp, top = SpyTubeSpacing.sm)
             )
 
-            // Title inside card at bottom-start (Apple TV exact style)
+            // Grapheme-safe 2-line clamped title (no UTF-16 .take(18) slicing!)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -270,49 +266,24 @@ fun Top10NumberedCard(
                     .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = mediaItem.displayTitle?.take(18) ?: "",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.2).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = androidx.compose.ui.text.TextStyle(
-                        shadow = androidx.compose.ui.graphics.Shadow(
-                            color = Color.Black,
-                            offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                    text = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
+                    color = White,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 16.sp,
+                        shadow = Shadow(
+                            color = Black,
+                            offset = Offset(0f, 1f),
                             blurRadius = 4f
                         )
-                    )
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // Rating & Year below card (matching regular cards)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 6.dp, start = 4.dp)
-        ) {
-            Text(
-                text = "★",
-                color = Color(0xFFFFD700),
-                fontSize = 13.sp
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = mediaItem.rating,
-                color = Color(0xFFF0F0FF),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.1).sp
-            )
-            Text(
-                text = " • ${mediaItem.year}",
-                color = Color(0xFFB3B3CC),
-                fontSize = 12.sp,
-                letterSpacing = (-0.1).sp
-            )
-        }
+        CardMetaRow(mediaItem = mediaItem)
     }
 }
 
@@ -322,62 +293,69 @@ fun Top10NumberedCard(
 fun ContinueWatchingCard(
     mediaItem: MediaItem,
     onClick: () -> Unit,
-    onPlayClick: (() -> Unit)? = null
+    onPlayClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    if (mediaItem.backdropPath.isNullOrEmpty() && mediaItem.posterPath.isNullOrEmpty()) return
-
+    val haptic = LocalHapticFeedback.current
+    val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.375f, stiffness = 400f),
-        label = "cwBounce"
-    )
+    val playInteractionSource = remember { MutableInteractionSource() }
+
+    val itemTitle = mediaItem.displayTitle ?: ""
+    val resumeSeconds = remember(itemTitle) { CinefyCache.getPosition(context, itemTitle) }
+    val estimatedDuration = if (mediaItem.isTv) 2520f else 5400f
+    val progressFraction = if (resumeSeconds > 5f) {
+        (resumeSeconds / estimatedDuration).coerceIn(0.05f, 0.98f)
+    } else {
+        0.08f
+    }
 
     Column(
-        modifier = Modifier
-            .width(200.dp)
-            .padding(end = 12.dp, bottom = 8.dp)
-            .graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
-            }
+        modifier = modifier
+            .width(208.dp)
+            .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
+                role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val added = FavoritesManager.toggleFavorite(context, mediaItem)
                     val msg = if (added) "Added to My List" else "Removed from My List"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             )
     ) {
-        // Landscape backdrop container
+        // True 16:9 Landscape Container
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(115.dp)
-                .shadow(elevation = 8.dp, shape = RoundedCornerShape(12.dp), spotColor = Color.Black)
-                .clip(RoundedCornerShape(12.dp))
+                .aspectRatio(16f / 9f)
+                .shadow(elevation = 8.dp, shape = SpyTubeRadius.md, spotColor = Black)
+                .clip(SpyTubeRadius.md)
+                .background(colors.cardBg)
+                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
                 .refractiveEdge(cornerRadius = 12.dp, strokeWidth = 0.5.dp)
         ) {
             val imgPath = mediaItem.backdropPath ?: mediaItem.posterPath
-            val imageModel = remember(imgPath) {
-                ImageRequest.Builder(context)
-                    .data("https://image.tmdb.org/t/p/w780" + imgPath)
-                    .crossfade(true)
-                    .memoryCacheKey("cw_" + mediaItem.id)
-                    .build()
-            }
+            if (!imgPath.isNullOrEmpty()) {
+                val imageModel = remember(imgPath) {
+                    ImageRequest.Builder(context)
+                        .data("https://image.tmdb.org/t/p/w780" + imgPath)
+                        .crossfade(200)
+                        .memoryCacheKey("cw_" + mediaItem.id)
+                        .build()
+                }
 
-            AsyncImage(
-                model = imageModel,
-                contentDescription = mediaItem.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = mediaItem.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             // Bottom gradient for title contrast
             Box(
@@ -387,61 +365,113 @@ fun ContinueWatchingCard(
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                            colors = listOf(Color.Transparent, Black.copy(alpha = 0.85f))
                         )
                     )
             )
+
+            // 48dp touch target wrapping a 40dp visual circle + vector PlayArrow (RTL-safe)
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(SpyTubeSpacing.MinTouchTarget)
                     .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    .refractiveEdge(isCircle = true, strokeWidth = 1.5.dp, peakAlpha = 0.7f)
+                    .pressableScale(interactionSource = playInteractionSource, targetScale = 0.94f)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        interactionSource = playInteractionSource,
+                        indication = null,
+                        role = Role.Button
                     ) {
-                        onPlayClick?.invoke()
+                        (onPlayClick ?: onClick).invoke()
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "▶",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(start = 2.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(Black.copy(alpha = 0.62f), CircleShape)
+                        .refractiveEdge(isCircle = true, strokeWidth = 1.2.dp, peakAlpha = 0.65f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Resume ${mediaItem.displayTitle ?: ""}",
+                        tint = White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
-            // Title overlay at bottom
+            // Grapheme-safe title overlay (no .take(22) surrogate corruption)
             Text(
-                text = mediaItem.displayTitle?.take(22) ?: "",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.1).sp,
+                text = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
+                color = White,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = SpyTubeSpacing.sm)
             )
 
-            // Progress bar at very bottom
+            // Real clamped progress bar at very bottom
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
                     .align(Alignment.BottomCenter)
-                    .background(Color.White.copy(alpha = 0.15f))
+                    .background(White.copy(alpha = 0.18f))
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.35f) // 35% default progress
+                        .fillMaxWidth(progressFraction)
                         .fillMaxHeight()
-                        .background(Color(0xFFE50914)) // Netflix/Apple red
+                        .background(colors.accentRed)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CardMetaRow(mediaItem: MediaItem) {
+    val colors = LocalSpyTubeColors.current
+    val hasValidRating = mediaItem.voteAverage > 0.0
+    val validYear = mediaItem.year?.takeIf { it != "N/A" && it.isNotBlank() }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(top = SpyTubeSpacing.xs, start = SpyTubeSpacing.xxs)
+    ) {
+        if (hasValidRating) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = colors.accentGold,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(3.dp))
+            Text(
+                text = mediaItem.rating,
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                fontWeight = FontWeight.Bold
+            )
+        } else {
+            Text(
+                text = "New",
+                color = colors.accentRed,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (validYear != null) {
+            Text(
+                text = " · $validYear",
+                color = colors.textMuted,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                maxLines = 1
+            )
         }
     }
 }

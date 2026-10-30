@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SPYTube"
 include ':app'
+include ':Prismal'

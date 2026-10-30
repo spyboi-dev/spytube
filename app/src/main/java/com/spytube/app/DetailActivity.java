@@ -32,9 +32,9 @@ public class DetailActivity extends AppCompatActivity {
     private int selectedEpisode = 1;
     private TmdbService tmdbService;
     private LinearLayout episodesContainer;
-    private android.widget.RadioGroup serverRadioGroup;
     private android.webkit.WebView trailerWebView;
     private boolean isMuted = true;
+    private java.util.List<com.spytube.app.models.SeasonDetailResponse.Episode> currentSeasonEpisodes;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -156,8 +156,6 @@ public class DetailActivity extends AppCompatActivity {
             }
         }
 
-        serverRadioGroup = findViewById(R.id.server_radio_group);
-
         btnPlay.setOnClickListener(v -> playContent());
         ImageView btnDownload = findViewById(R.id.btn_download);
         btnDownload.setOnClickListener(v -> {
@@ -187,7 +185,6 @@ public class DetailActivity extends AppCompatActivity {
                 return;
             }
 
-            Toast.makeText(this, "Searching downloads...", Toast.LENGTH_SHORT).show();
             String posterUrl = (media.posterPath != null) ? "https://image.tmdb.org/t/p/w500" + media.posterPath : null;
             searchAndDownload(searchTitle, String.valueOf(media.id), false, null, null, posterUrl);
         });
@@ -573,6 +570,7 @@ public class DetailActivity extends AppCompatActivity {
                                            Response<com.spytube.app.models.SeasonDetailResponse> response) {
                         if (response.isSuccessful() && response.body() != null
                                 && response.body().episodes != null) {
+                            currentSeasonEpisodes = response.body().episodes;
                             displayEpisodesList(response.body().episodes);
                         } else {
                             // Fallback to simple numbered episodes
@@ -747,7 +745,6 @@ public class DetailActivity extends AppCompatActivity {
                     return;
                 }
 
-                Toast.makeText(this, "Finding download for S" + selectedSeason + "E" + dlEpNum + "...", Toast.LENGTH_SHORT).show();
                 String epPoster = (epStillPath != null) ? "https://image.tmdb.org/t/p/w500" + epStillPath : 
                                   (media.posterPath != null) ? "https://image.tmdb.org/t/p/w500" + media.posterPath : null;
                 searchAndDownload(searchTitle, String.valueOf(media.id), true, selectedSeason, dlEpNum, epPoster);
@@ -760,14 +757,18 @@ public class DetailActivity extends AppCompatActivity {
                 if (isDownloaded) {
                     String localUri = epMeta.get("localUri");
                     if (localUri != null) {
-                        Intent intent = new Intent(this, CinefyPlayerActivity.class);
+                        Intent intent = new Intent(this, PlayerActivity.class);
                         intent.putExtra("localUri", localUri);
+                        intent.putExtra("media", media);
+                        intent.putExtra("tmdbId", String.valueOf(media.id));
                         intent.putExtra("mediaId", String.valueOf(media.id));
-                        intent.putExtra("showTitle", searchTitle);
-                        intent.putExtra("episodeTitle", "S" + selectedSeason + "E" + epNum);
-                        intent.putExtra("currentSeason", selectedSeason);
-                        intent.putExtra("currentEpisode", epNum);
+                        intent.putExtra("title", searchTitle);
+                        intent.putExtra("season", selectedSeason);
+                        intent.putExtra("episode", epNum);
                         intent.putExtra("isTv", true);
+                        if (currentSeasonEpisodes != null && !currentSeasonEpisodes.isEmpty()) {
+                            intent.putExtra("episodes", new java.util.ArrayList<>(currentSeasonEpisodes));
+                        }
                         startActivity(intent);
                         return;
                     }
@@ -824,7 +825,8 @@ public class DetailActivity extends AppCompatActivity {
 
     private void playContent() {
         String searchTitle = media.title != null ? media.title : media.name;
-        
+        String localUri = null;
+
         // 1. Check for local download override!
         if (searchTitle != null) {
             String checkTitle = searchTitle;
@@ -833,56 +835,28 @@ public class DetailActivity extends AppCompatActivity {
             }
             java.util.Map<String, String> meta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMeta(this, checkTitle);
             if (meta != null && meta.containsKey("localUri")) {
-                Intent intent = new Intent(this, CinefyPlayerActivity.class);
-                intent.putExtra("localUri", meta.get("localUri"));
-                intent.putExtra("mediaId", String.valueOf(media.id));
-                intent.putExtra("showTitle", searchTitle);
-                intent.putExtra("title", searchTitle);
-                if (media.isTv()) {
-                    intent.putExtra("episodeTitle", "S" + selectedSeason + "E" + selectedEpisode);
-                    intent.putExtra("currentSeason", selectedSeason);
-                    intent.putExtra("currentEpisode", selectedEpisode);
-                } else {
-                    intent.putExtra("episodeTitle", "");
-                }
-                intent.putExtra("isTv", media.isTv());
-                intent.putExtra("resumePosition", com.spytube.app.models.CinefyCache.getPosition(this, searchTitle));
-                startActivity(intent);
-                return;
+                localUri = meta.get("localUri");
             }
         }
 
-        // 2. Fall back to stream playback
+        // 2. Add to watch history and launch unified player
         com.spytube.app.models.WatchHistoryManager.INSTANCE.addToHistory(this, media);
 
-        int serverIndex = 3; // Default to Cinefy (first pill)
-        if (serverRadioGroup != null) {
-            int checkedId = serverRadioGroup.getCheckedRadioButtonId();
-            if (checkedId == R.id.server_zxcstream) serverIndex = 0;
-            else if (checkedId == R.id.server_videasy) serverIndex = 1;
-            else if (checkedId == R.id.server_vidlink) serverIndex = 2;
-            else if (checkedId == R.id.server_cinefy) serverIndex = 3;
+        Intent intent = new Intent(this, PlayerActivity.class);
+        intent.putExtra("media", media);
+        intent.putExtra("tmdbId", String.valueOf(media.id));
+        intent.putExtra("mediaId", String.valueOf(media.id));
+        intent.putExtra("season", selectedSeason);
+        intent.putExtra("episode", selectedEpisode);
+        intent.putExtra("title", searchTitle);
+        intent.putExtra("isTv", media.isTv());
+        if (currentSeasonEpisodes != null && !currentSeasonEpisodes.isEmpty()) {
+            intent.putExtra("episodes", new java.util.ArrayList<>(currentSeasonEpisodes));
         }
-
-        if (serverIndex == 3) {
-            String title = media.title != null ? media.title : media.name;
-            Intent intent = new Intent(this, CinefyPlayerActivity.class);
-            intent.putExtra("searchTitle", title);
-            intent.putExtra("mediaId", String.valueOf(media.id));
-            intent.putExtra("isTv", media.isTv());
-            intent.putExtra("season", selectedSeason);
-            intent.putExtra("episode", selectedEpisode);
-            intent.putExtra("resumePosition", com.spytube.app.models.CinefyCache.getPosition(this, title));
-            intent.putExtra("media", media);
-            startActivity(intent);
-        } else {
-            Intent intent = new Intent(this, PlayerActivity.class);
-            intent.putExtra("media", media);
-            intent.putExtra("season", selectedSeason);
-            intent.putExtra("episode", selectedEpisode);
-            intent.putExtra("server", serverIndex);
-            startActivity(intent);
+        if (localUri != null) {
+            intent.putExtra("localUri", localUri);
         }
+        startActivity(intent);
     }
 
     private void searchCinefyAndPlay(String title) {
@@ -989,8 +963,10 @@ public class DetailActivity extends AppCompatActivity {
 
     private void launchCinefyPlayer(String provider, String mediaId, String title,
                                      String showId, String seasonId, int season, int episode) {
-        Intent intent = new Intent(this, CinefyPlayerActivity.class);
+        Intent intent = new Intent(this, PlayerActivity.class);
         intent.putExtra("provider", provider);
+        intent.putExtra("media", media);
+        intent.putExtra("tmdbId", String.valueOf(media.id));
         intent.putExtra("mediaId", mediaId);
         intent.putExtra("title", title);
         intent.putExtra("showId", showId != null ? showId : "");
@@ -998,6 +974,9 @@ public class DetailActivity extends AppCompatActivity {
         intent.putExtra("season", season);
         intent.putExtra("episode", episode);
         intent.putExtra("isTv", media.isTv());
+        if (currentSeasonEpisodes != null && !currentSeasonEpisodes.isEmpty()) {
+            intent.putExtra("episodes", new java.util.ArrayList<>(currentSeasonEpisodes));
+        }
         // Resume from last position
         float resumePos = com.spytube.app.models.CinefyCache.getPosition(this, title);
         intent.putExtra("resumePosition", resumePos);
@@ -1028,7 +1007,58 @@ public class DetailActivity extends AppCompatActivity {
     }
 
     
+    private android.app.Dialog downloadLoadingDialog = null;
+
+    private void showDownloadLoadingDialog(String displayTitle) {
+        if (isFinishing() || isDestroyed()) return;
+        dismissDownloadLoadingDialog();
+
+        try {
+            downloadLoadingDialog = new android.app.Dialog(this);
+            downloadLoadingDialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+            downloadLoadingDialog.setContentView(R.layout.dialog_download_loading);
+
+            if (downloadLoadingDialog.getWindow() != null) {
+                downloadLoadingDialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                );
+                downloadLoadingDialog.getWindow().setDimAmount(0.65f);
+            }
+
+            TextView subTitleView = downloadLoadingDialog.findViewById(R.id.loading_subtitle);
+            if (subTitleView != null && displayTitle != null) {
+                subTitleView.setText(displayTitle);
+            }
+
+            TextView cancelBtn = downloadLoadingDialog.findViewById(R.id.btn_cancel_loading);
+            if (cancelBtn != null) {
+                cancelBtn.setOnClickListener(v -> dismissDownloadLoadingDialog());
+            }
+
+            downloadLoadingDialog.setCancelable(true);
+            downloadLoadingDialog.setCanceledOnTouchOutside(false);
+            downloadLoadingDialog.show();
+        } catch (Exception ignored) {}
+    }
+
+    private void dismissDownloadLoadingDialog() {
+        if (downloadLoadingDialog != null && downloadLoadingDialog.isShowing()) {
+            try {
+                downloadLoadingDialog.dismiss();
+            } catch (Exception ignored) {}
+        }
+        downloadLoadingDialog = null;
+    }
+
     private void searchAndDownload(String searchTitle, String tmdbId, boolean isTv, Integer season, Integer episode, String posterUrl) {
+        String finalName = searchTitle;
+        if (isTv && season != null && episode != null) {
+            finalName = "S" + season + " E" + episode + " • " + searchTitle;
+        }
+        final String dialogTitle = finalName;
+
+        runOnUiThread(() -> showDownloadLoadingDialog(dialogTitle));
+
         new Thread(() -> {
             try {
                 java.util.List<com.spytube.app.models.HiCineDownloadLink> links =
@@ -1036,34 +1066,38 @@ public class DetailActivity extends AppCompatActivity {
                                 searchTitle, tmdbId, isTv, season, episode
                         );
 
+                runOnUiThread(this::dismissDownloadLoadingDialog);
+
                 if (links.isEmpty()) {
-                    String errorStr = com.spytube.app.api.VidVaultClient.INSTANCE.getLastError();
+                    String errorStr = com.spytube.app.api.FourKHDHubClient.INSTANCE.getLastError();
+                    if (errorStr.isEmpty()) {
+                        errorStr = "No download links available for this title.";
+                    }
+                    String finalError = errorStr;
                     runOnUiThread(() -> {
                         new android.app.AlertDialog.Builder(this)
-                            .setTitle("Download Failed")
-                            .setMessage("No links available for TMDB " + tmdbId + ".\nError: " + errorStr)
+                            .setTitle("No Downloads Found")
+                            .setMessage(finalError)
                             .setPositiveButton("OK", null)
                             .show();
                     });
                     return;
                 }
 
-                // Sort by file size descending (largest first)
+                // Sort by file size descending (largest first), fallback to quality resolution
                 java.util.Collections.sort(links, (a, b) -> {
                     long sizeA = parseSizeToBytes(a.getSize());
                     long sizeB = parseSizeToBytes(b.getSize());
-                    return Long.compare(sizeB, sizeA);
+                    if (sizeA != sizeB) {
+                        return Long.compare(sizeB, sizeA);
+                    }
+                    return parseQualityRank(b.getQuality()) - parseQualityRank(a.getQuality());
                 });
-
-                String finalName = searchTitle;
-                if (isTv && season != null && episode != null) {
-                    finalName = "S" + season + " E" + episode + " • " + searchTitle;
-                }
-                final String dialogTitle = finalName; // must be effectively final
 
                 runOnUiThread(() -> showDownloadQualityPicker(dialogTitle, links, posterUrl, searchTitle, tmdbId, isTv, season, episode));
 
             } catch (Exception e) {
+                runOnUiThread(this::dismissDownloadLoadingDialog);
                 android.util.Log.e("Download", "Download search failed", e);
                 runOnUiThread(() -> Toast.makeText(this, "Download search failed", Toast.LENGTH_SHORT).show());
             }
@@ -1272,6 +1306,7 @@ public class DetailActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        dismissDownloadLoadingDialog();
         if (trailerWebView != null) {
             trailerWebView.evaluateJavascript("pauseVideo()", null);
             trailerWebView.stopLoading();
@@ -1295,5 +1330,16 @@ public class DetailActivity extends AppCompatActivity {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    private static int parseQualityRank(String q) {
+        if (q == null) return 0;
+        String s = q.toLowerCase();
+        if (s.contains("4k") || s.contains("2160")) return 2160;
+        if (s.contains("1080")) return 1080;
+        if (s.contains("720")) return 720;
+        if (s.contains("480")) return 480;
+        if (s.contains("360")) return 360;
+        return 0;
     }
 }

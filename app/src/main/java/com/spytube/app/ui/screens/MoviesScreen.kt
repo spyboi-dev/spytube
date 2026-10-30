@@ -1,26 +1,21 @@
 package com.spytube.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.spytube.app.api.ApiClient
 import com.spytube.app.models.ContentRow
 import com.spytube.app.models.MediaItem
 import com.spytube.app.models.TmdbResponse
-import com.spytube.app.ui.components.GlassMediaCard
-import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.SpyTubeSpacing
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
@@ -31,6 +26,7 @@ fun MoviesScreen(
 ) {
     var contentRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
     val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
     val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
@@ -43,7 +39,9 @@ fun MoviesScreen(
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
-                            val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
+                            val items = allItems
+                                .filter { !it.posterPath.isNullOrEmpty() }
+                                .distinctBy { it.id }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 contentRows = rows.toList()
@@ -75,30 +73,26 @@ fun MoviesScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A0A20), Color(0xFF050510), Color(0xFF050514))
-                )
-            )
+            .background(colors.bgGradient)
     ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 100.dp)
+            contentPadding = PaddingValues(top = 0.dp, bottom = 112.dp)
         ) {
             item {
                 Text(
                     text = "Movies",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    style = androidx.compose.ui.text.TextStyle(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color(0xFFF0F0FF), Color(0xFF00D4FF).copy(alpha = 0.8f))
-                        )
-                    ),
-                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.headlineLarge,
+                    modifier = Modifier.padding(
+                        start = SpyTubeSpacing.lg,
+                        top = SpyTubeSpacing.md,
+                        end = SpyTubeSpacing.lg,
+                        bottom = SpyTubeSpacing.lg
+                    )
                 )
             }
 

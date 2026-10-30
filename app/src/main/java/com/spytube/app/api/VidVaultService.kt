@@ -31,13 +31,13 @@ interface VidVaultService {
 }
 
 object VidVaultClient {
-    private const val BASE_URL = "https://vidvault.ru/api/"
+    private const val BASE_URL = "https://vidvault.to/api/"
 
     // Uses bypass client with VidVault-specific headers (Referer + Origin required by their server)
     private val okHttp = IspBypassClient.clientWithHeaders(
         "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-        "Referer" to "https://vidvault.ru/",
-        "Origin" to "https://vidvault.ru"
+        "Referer" to "https://vidvault.to/",
+        "Origin" to "https://vidvault.to"
     )
 
     val service: VidVaultService by lazy {
