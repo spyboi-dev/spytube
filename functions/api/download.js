@@ -1,36 +1,40 @@
 export async function onRequest(context) {
     const { env } = context;
-    const db = env.DB;
+    const db = env?.DB;
 
-    // Standard GitHub Shortcut URL (Always works, handles 302 itself)
-    const DIRECT_DOWNLOAD_URL = "https://github.com/IM-SPYBOY/spytube/releases/latest/download/SPYTube.apk";
+    // Direct GitLab Package URL for SPYTube.apk
+    const DIRECT_DOWNLOAD_URL = "https://gitlab.com/api/v4/projects/88340155/packages/generic/spytube/1.6/SPYTube.apk";
 
     // Async Stats Logging (Does not block the user download)
     context.waitUntil(
         (async () => {
-            let tagName = "latest";
+            let tagName = "v1.6";
             try {
-                // Fetch tag for stats only
-                const response = await fetch("https://api.github.com/repos/IM-SPYBOY/spytube/releases/latest", {
+                // Fetch latest tag from GitLab Releases API for stats
+                const response = await fetch("https://gitlab.com/api/v4/projects/88340155/releases", {
                     headers: { "User-Agent": "SPYTube-Landing-Page" }
                 });
                 if (response.ok) {
                     const data = await response.json();
-                    tagName = data.tag_name || "latest";
+                    if (data && data.length > 0) {
+                        tagName = data[0].tag_name || "v1.6";
+                    }
                 }
             } catch (e) {
-                // Keep default "latest"
+                // Keep default v1.6
             }
 
             // Log to D1
-            try {
-                await db.prepare(`
-                    INSERT INTO downloads (release_tag, count) 
-                    VALUES (?, 1) 
-                    ON CONFLICT(release_tag) DO UPDATE SET count = count + 1
-                `).bind(tagName).run();
-            } catch (e) {
-                console.error("Stats logging failed", e);
+            if (db) {
+                try {
+                    await db.prepare(`
+                        INSERT INTO downloads (release_tag, count) 
+                        VALUES (?, 1) 
+                        ON CONFLICT(release_tag) DO UPDATE SET count = count + 1
+                    `).bind(tagName).run();
+                } catch (e) {
+                    console.error("Stats logging failed", e);
+                }
             }
         })()
     );

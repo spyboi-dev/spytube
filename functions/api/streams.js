@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
 
 const KEY = 'f4488ab4da401203d23baa129fc546153898162524635d6776826d0c867ccaa3';
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 const TOP_FAST_SCRAPERS = [
+  'k4khdhub-direct',
+  'hdhub4u-direct',
   'castle',
-  'rive-citadel',
   'awsind',
   'purstream',
+  'rive-citadel',
+  'rive-hindicast',
   'streamflix',
   'filmyfly-direct',
   'bdxs',
@@ -58,15 +61,45 @@ function decrypt(base64Url) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }
 
-function parseSourceQualityAndLang(rawQuality) {
-  const qLower = (rawQuality || '').toLowerCase();
+function parseSourceInfo(rawLabel, scraper) {
+  const qLower = (rawLabel || '').toLowerCase();
+
   let quality = 'Auto';
-  if (qLower.includes('2160') || qLower.includes('4k')) quality = '2160p (4K)';
-  else if (qLower.includes('1440') || qLower.includes('2k')) quality = '1440p';
-  else if (qLower.includes('1080') || qLower.includes('fhd')) quality = '1080p';
-  else if (qLower.includes('720') || (qLower.includes('hd') && !qLower.includes('hdhub'))) quality = '720p';
-  else if (qLower.includes('480') || qLower.includes('sd')) quality = '480p';
-  else if (qLower.includes('360')) quality = '360p';
+  let height = 0;
+  if (qLower.includes('2160') || qLower.includes('4k')) {
+    quality = '4K (2160p)';
+    height = 2160;
+  } else if (qLower.includes('1440') || qLower.includes('2k')) {
+    quality = '1440p';
+    height = 1440;
+  } else if (qLower.includes('1080') || qLower.includes('fhd')) {
+    quality = '1080p';
+    height = 1080;
+  } else if (qLower.includes('720') || (qLower.includes('hd') && !qLower.includes('hdhub'))) {
+    quality = '720p';
+    height = 720;
+  } else if (qLower.includes('480') || qLower.includes('sd')) {
+    quality = '480p';
+    height = 480;
+  } else if (qLower.includes('360')) {
+    quality = '360p';
+    height = 360;
+  }
+
+  // Extract size (e.g. 41.84 GB, 850MB, 2.4 GB)
+  const sizeMatch = rawLabel.match(/(\d+(?:\.\d+)?\s*(?:GB|MB|gb|mb))/);
+  const size = sizeMatch ? sizeMatch[1].toUpperCase() : 'HLS Stream';
+
+  // Extract format tags (HDR, 10bit, HEVC, BluRay, etc.)
+  const tags = [];
+  if (qLower.includes('hdr')) tags.push('HDR');
+  if (qLower.includes('10bit') || qLower.includes('10-bit')) tags.push('10-bit');
+  if (qLower.includes('hevc') || qLower.includes('x265') || qLower.includes('h.265')) tags.push('HEVC');
+  if (qLower.includes('bluray') || qLower.includes('blu-ray')) tags.push('BluRay');
+  if (qLower.includes('web-dl') || qLower.includes('webrip')) tags.push('WEB-DL');
+  if (qLower.includes('hls') || rawLabel.includes('.m3u8')) tags.push('Fast HLS');
+
+  const format = tags.length ? tags.join(' • ') : (quality !== 'Auto' ? quality : 'Adaptive Stream');
 
   let language = 'Default';
   if (qLower.includes('hindi') || qLower.includes('hin') || qLower.includes('हिन्दी')) language = 'Hindi';
@@ -77,7 +110,60 @@ function parseSourceQualityAndLang(rawQuality) {
   else if (qLower.includes('malayalam') || qLower.includes('mal')) language = 'Malayalam';
   else if (qLower.includes('kannada') || qLower.includes('kan')) language = 'Kannada';
 
-  return { quality, language };
+  const providerNames = {
+    'k4khdhub-direct': '4KHDHub',
+    'hdhub4u-direct': 'HDHub4u',
+    'castle': 'Castle Zen',
+    'awsind': 'AWSInd',
+    'purstream': 'Purstream',
+    'rive-citadel': 'Rive',
+    'rive-hindicast': 'Rive Hindi',
+    'streamflix': 'StreamFlix',
+    'filmyfly-direct': 'FilmyFly',
+    'bdxs': 'BDXS',
+    'stvv': 'STVV'
+  };
+
+  const scraperName = providerNames[scraper] || scraper;
+
+  return { quality, height, size, format, language, scraperName };
+}
+
+async function resolveHubCloud(hubUrl) {
+  try {
+    const res1 = await fetch(hubUrl, {
+      headers: { 'User-Agent': USER_AGENT }
+    });
+    if (!res1.ok) return null;
+    const html1 = await res1.text();
+    const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/);
+    if (!gamerMatch) return null;
+    const gamerUrl = gamerMatch[1].replace(/&amp;/g, '&');
+
+    const res2 = await fetch(gamerUrl, {
+      headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl }
+    });
+    if (!res2.ok) return null;
+    const html2 = await res2.text();
+
+    const r2Match = html2.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/);
+    if (r2Match) {
+      const raw = r2Match[1].replace(/&amp;/g, '&');
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=https://gamerxyt.com/`;
+    }
+
+    const gpdlMatch = html2.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/);
+    if (gpdlMatch) {
+      const raw = gpdlMatch[1].replace(/&amp;/g, '&');
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=https://gamerxyt.com/`;
+    }
+
+    const ffMatch = html2.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/);
+    if (ffMatch) return ffMatch[1].replace(/&amp;/g, '&');
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 async function fetchSubtitles(tmdbId, isTv, season = 1, episode = 1) {
@@ -177,16 +263,37 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
         if (src.url.includes('workers.dev')) continue;
         if (src.url.includes('cdn.itsnitrox.tech')) continue;
 
+        let playableUrl = src.url;
+        if (playableUrl.includes('hubcloud') || playableUrl.includes('hubdrive')) {
+          const resolved = await resolveHubCloud(playableUrl);
+          if (resolved) {
+            playableUrl = resolved;
+          } else {
+            // Unresolved HTML drive landing page - cannot be played in <video>! Skip for player sources
+            continue;
+          }
+        }
+
+        // Also check if raw URL is an HTML landing page
+        if ((playableUrl.includes('/drive/') || playableUrl.includes('/file/')) && !playableUrl.includes('/api/stream-proxy') && !playableUrl.includes('.m3u8') && !playableUrl.includes('.mp4')) {
+          continue;
+        }
+
         const raw = [src.quality, src.title, src.language, src.label, scraper].filter(Boolean).join(' ');
-        const { quality, language } = parseSourceQualityAndLang(raw);
+        const info = parseSourceInfo(raw, scraper);
 
         sources.push({
           id: `${scraper}-${i}`,
-          url: src.url,
-          quality,
-          language,
+          url: playableUrl,
+          downloadUrl: playableUrl,
+          quality: info.quality,
+          height: info.height,
+          size: info.size,
+          format: info.format,
+          language: info.language,
+          scraperName: info.scraperName,
           rawLabel: raw,
-          isHls: src.url.includes('.m3u8') || src.url.toLowerCase().includes('hls')
+          isHls: playableUrl.includes('.m3u8') || playableUrl.toLowerCase().includes('hls')
         });
       }
     }
@@ -229,7 +336,7 @@ export async function onRequest(context) {
     ? `https://nxsha.space/embed/tv/${tmdbId}/${season || 1}/${episode || 1}?lang=${lang}`
     : `https://nxsha.space/embed/movie/${tmdbId}?lang=${lang}`;
 
-  // Start scraper queries in parallel with 6s timeout
+  // Start scraper queries in parallel
   const scraperPromises = TOP_FAST_SCRAPERS.map(s => queryScraper(s, tmdbId, type, season, episode, embedUrl));
   const subPromise = fetchSubtitles(tmdbId, type === 'tv', season || 1, episode || 1);
 
@@ -258,14 +365,28 @@ export async function onRequest(context) {
     }
   }
 
-  // Sort sources: Hindi first, then by resolution (4K -> 1080p -> 720p -> 480p)
-  uniqueSources.sort((a, b) => {
-    const aHin = a.language === 'Hindi' ? 1 : 0;
-    const bHin = b.language === 'Hindi' ? 1 : 0;
-    if (aHin !== bHin) return bHin - aHin;
+  // 1. Language Filtering: ONLY HINDI SOURCE
+  // If any Hindi sources exist, strictly keep ONLY Hindi sources as requested by user
+  const hindiSources = uniqueSources.filter(s => s.language === 'Hindi' || /hindi|hin/i.test(s.rawLabel));
+  const candidateSources = hindiSources.length > 0 ? hindiSources : uniqueSources;
 
-    const qOrder = { '2160p (4K)': 5, '1440p': 4, '1080p': 3, '720p': 2, '480p': 1, 'Auto': 0 };
-    return (qOrder[b.quality] || 0) - (qOrder[a.quality] || 0);
+  // 2. Sort: PLAY HIGHEST POSSIBLE QUALITY FIRST BY DEFAULT
+  // 4K (2160p) > 1440p > 1080p > 720p > 480p > 360p
+  // If same resolution, sort by largest file size / highest bitrate first
+  const parseSizeMB = (sz) => {
+    if (!sz) return 0;
+    const m = sz.match(/(\d+(?:\.\d+)?)\s*(GB|MB)/i);
+    if (!m) return 0;
+    const val = parseFloat(m[1]);
+    return m[2].toUpperCase() === 'GB' ? val * 1024 : val;
+  };
+
+  candidateSources.sort((a, b) => {
+    const hDiff = (b.height || 0) - (a.height || 0);
+    if (hDiff !== 0) return hDiff;
+    const sizeDiff = parseSizeMB(b.size) - parseSizeMB(a.size);
+    if (sizeDiff !== 0) return sizeDiff;
+    return 0;
   });
 
   // Deduplicate subtitles by URL
@@ -279,10 +400,10 @@ export async function onRequest(context) {
   }
 
   return new Response(JSON.stringify({
-    success: uniqueSources.length > 0,
+    success: candidateSources.length > 0,
     embedUrl,
-    primarySource: uniqueSources[0] || null,
-    sources: uniqueSources,
+    primarySource: candidateSources[0] || null,
+    sources: candidateSources,
     subtitles: uniqueSubs
   }), {
     status: 200,
