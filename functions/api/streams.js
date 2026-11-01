@@ -61,11 +61,13 @@ function decrypt(base64Url) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }
 
-function parseSourceInfo(rawLabel, scraper) {
+function parseSourceInfo(rawLabel, scraper, url = '') {
   const qLower = (rawLabel || '').toLowerCase();
+  const urlLower = (url || '').toLowerCase();
 
   let quality = 'Auto';
   let height = 0;
+
   if (qLower.includes('2160') || qLower.includes('4k')) {
     quality = '4K (2160p)';
     height = 2160;
@@ -73,8 +75,13 @@ function parseSourceInfo(rawLabel, scraper) {
     quality = '1440p';
     height = 1440;
   } else if (qLower.includes('1080') || qLower.includes('fhd')) {
-    quality = '1080p';
-    height = 1080;
+    if (urlLower.includes('/720/') && !urlLower.includes('/1080/')) {
+      quality = '720p';
+      height = 720;
+    } else {
+      quality = '1080p';
+      height = 1080;
+    }
   } else if (qLower.includes('720') || (qLower.includes('hd') && !qLower.includes('hdhub'))) {
     quality = '720p';
     height = 720;
@@ -86,9 +93,29 @@ function parseSourceInfo(rawLabel, scraper) {
     height = 360;
   }
 
+  // Fallback to URL resolution tags if quality is still Auto
+  if (height === 0) {
+    if (urlLower.includes('/2160/') || urlLower.includes('/4k/')) {
+      quality = '4K (2160p)';
+      height = 2160;
+    } else if (urlLower.includes('/1080/')) {
+      quality = '1080p';
+      height = 1080;
+    } else if (urlLower.includes('/720/')) {
+      quality = '720p';
+      height = 720;
+    } else if (urlLower.includes('/480/')) {
+      quality = '480p';
+      height = 480;
+    } else if (scraper === 'streamflix') {
+      quality = '1080p';
+      height = 1080;
+    }
+  }
+
   // Extract size (e.g. 41.84 GB, 850MB, 2.4 GB)
   const sizeMatch = rawLabel.match(/(\d+(?:\.\d+)?\s*(?:GB|MB|gb|mb))/);
-  const size = sizeMatch ? sizeMatch[1].toUpperCase() : 'HLS Stream';
+  const size = sizeMatch ? sizeMatch[1].toUpperCase() : (height >= 1080 ? 'Full HD' : (height === 720 ? '720p HD' : 'Fast HLS'));
 
   // Extract format tags (HDR, 10bit, HEVC, BluRay, etc.)
   const tags = [];
@@ -260,10 +287,18 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
       for (let i = 0; i < data.sources.length; i++) {
         const src = data.sources[i];
         if (!src.url || src.isEmbed) continue;
-        if (src.url.includes('workers.dev')) continue;
-        if (src.url.includes('cdn.itsnitrox.tech')) continue;
 
-        let playableUrl = src.url;
+        let playableUrl = (src.org_uri && !src.org_uri.includes('workers.dev')) ? src.org_uri : src.url;
+        if (playableUrl.includes('spytube-proxy.spyboy.workers.dev')) continue;
+        if (playableUrl.includes('cdn.itsnitrox.tech')) continue;
+
+        if (playableUrl.includes('workers.dev/?url=')) {
+          const m = playableUrl.match(/workers\.dev\/\?url=([^&]+)/);
+          if (m && m[1]) {
+            playableUrl = decodeURIComponent(m[1]);
+          }
+        }
+
         if (playableUrl.includes('hubcloud') || playableUrl.includes('hubdrive')) {
           const resolved = await resolveHubCloud(playableUrl);
           if (resolved) {
@@ -280,7 +315,7 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
         }
 
         const raw = [src.quality, src.title, src.language, src.label, scraper].filter(Boolean).join(' ');
-        const info = parseSourceInfo(raw, scraper);
+        const info = parseSourceInfo(raw, scraper, playableUrl);
 
         sources.push({
           id: `${scraper}-${i}`,
@@ -365,14 +400,10 @@ export async function onRequest(context) {
     }
   }
 
-  // 1. Language Filtering: ONLY HINDI SOURCE
-  // If any Hindi sources exist, strictly keep ONLY Hindi sources as requested by user
-  const hindiSources = uniqueSources.filter(s => s.language === 'Hindi' || /hindi|hin/i.test(s.rawLabel));
-  const candidateSources = hindiSources.length > 0 ? hindiSources : uniqueSources;
-
-  // 2. Sort: PLAY HIGHEST POSSIBLE QUALITY FIRST BY DEFAULT
-  // 4K (2160p) > 1440p > 1080p > 720p > 480p > 360p
-  // If same resolution, sort by largest file size / highest bitrate first
+  // 1. Language Prioritization: Hindi sources first by default
+  // 2. Play highest possible quality first: 4K (2160p) > 1440p > 1080p > 720p > 480p > Auto
+  // 3. For same resolution: prefer larger size / bitrate, then HLS
+  // Note: All high-quality sources (1080p, 4K) are retained so user can choose them in quality picker!
   const parseSizeMB = (sz) => {
     if (!sz) return 0;
     const m = sz.match(/(\d+(?:\.\d+)?)\s*(GB|MB)/i);
@@ -381,13 +412,27 @@ export async function onRequest(context) {
     return m[2].toUpperCase() === 'GB' ? val * 1024 : val;
   };
 
-  candidateSources.sort((a, b) => {
+  uniqueSources.sort((a, b) => {
+    const aHindi = a.language === 'Hindi' || /hindi|hin/i.test(a.rawLabel);
+    const bHindi = b.language === 'Hindi' || /hindi|hin/i.test(b.rawLabel);
+
+    // Hindi ranked first
+    if (aHindi && !bHindi) return -1;
+    if (!aHindi && bHindi) return 1;
+
+    // Highest resolution first
     const hDiff = (b.height || 0) - (a.height || 0);
     if (hDiff !== 0) return hDiff;
+
+    // Highest size / bitrate first
     const sizeDiff = parseSizeMB(b.size) - parseSizeMB(a.size);
     if (sizeDiff !== 0) return sizeDiff;
-    return 0;
+
+    // Prefer HLS for adaptive streaming
+    return (b.isHls ? 1 : 0) - (a.isHls ? 1 : 0);
   });
+
+  const candidateSources = uniqueSources;
 
   // Deduplicate subtitles by URL
   const uniqueSubs = [];
