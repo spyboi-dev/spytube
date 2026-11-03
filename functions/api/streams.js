@@ -156,41 +156,242 @@ function parseSourceInfo(rawLabel, scraper, url = '') {
   return { quality, height, size, format, language, scraperName };
 }
 
-async function resolveHubCloud(hubUrl) {
+function rot13(s) {
+  return s.replace(/[a-zA-Z]/g, c => {
+    const base = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode((c.charCodeAt(0) - base + 13) % 26 + base);
+  });
+}
+
+function decodeGreenMotorsToken(token) {
   try {
+    const s1 = Buffer.from(token, 'base64').toString('utf8');
+    const s2 = Buffer.from(s1, 'base64').toString('utf8');
+    const s3 = rot13(s2);
+    const s4 = Buffer.from(s3, 'base64').toString('utf8');
+    const json = JSON.parse(s4);
+    if (!json.o) return null;
+    return Buffer.from(json.o, 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function resolveHubCloud(buttonUrl, pageReferer = '') {
+  try {
+    let hubUrl = buttonUrl;
+
+    if (hubUrl.includes('greenmotors')) {
+      const res = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': pageReferer || 'https://4khdhub.one/' }
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const tokenMatch = html.match(/s\(\s*['"]o['"]\s*,\s*['"]([^'"]+)['"]/);
+        if (tokenMatch) {
+          const decoded = decodeGreenMotorsToken(tokenMatch[1]);
+          if (decoded) hubUrl = decoded;
+        }
+      }
+    }
+
+    if (!hubUrl) return null;
+
+    if (hubUrl.includes('.mkv') || hubUrl.includes('.mp4') || hubUrl.includes('.cloudflarestorage.com') || hubUrl.includes('storage.googleapis.com')) {
+      return `/api/stream-proxy?url=${encodeURIComponent(hubUrl)}&ref=https://gamerxyt.com/`;
+    }
+
+    if (!hubUrl.includes('hubcloud') && !hubUrl.includes('hubdrive') && !hubUrl.includes('gamerxyt')) {
+      return null;
+    }
+
     const res1 = await fetch(hubUrl, {
-      headers: { 'User-Agent': USER_AGENT }
+      headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' }
     });
     if (!res1.ok) return null;
     const html1 = await res1.text();
+
     const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/);
-    if (!gamerMatch) return null;
-    const gamerUrl = gamerMatch[1].replace(/&amp;/g, '&');
+    const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
 
-    const res2 = await fetch(gamerUrl, {
-      headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl }
-    });
-    if (!res2.ok) return null;
-    const html2 = await res2.text();
+    let finalHtml = html1;
+    let finalReferer = hubUrl;
+    if (gamerUrl) {
+      const res2 = await fetch(gamerUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl }
+      });
+      if (res2.ok) {
+        finalHtml = await res2.text();
+        finalReferer = gamerUrl;
+      }
+    }
 
-    const r2Match = html2.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/);
+    // 1. Cloudflare R2
+    const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/);
     if (r2Match) {
       const raw = r2Match[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=https://gamerxyt.com/`;
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
     }
 
-    const gpdlMatch = html2.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/);
+    // 2. Google Cloud Storage
+    const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/);
+    if (gcsMatch) {
+      const raw = gcsMatch[1].replace(/&amp;/g, '&');
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+    }
+
+    // 3. Workers
+    const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/);
+    if (workersMatch) {
+      const raw = workersMatch[1].replace(/&amp;/g, '&');
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+    }
+
+    // 4. GPDL
+    const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/);
     if (gpdlMatch) {
       const raw = gpdlMatch[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=https://gamerxyt.com/`;
+      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
     }
 
-    const ffMatch = html2.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/);
-    if (ffMatch) return ffMatch[1].replace(/&amp;/g, '&');
+    // 5. FuckingFast
+    const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/);
+    if (ffMatch) {
+      return ffMatch[1].replace(/&amp;/g, '&');
+    }
+
+    // 6. Direct button download links
+    const btnRegex = /<a[^>]+href=["'](https:\/\/[^"']+)["'][^>]*>(.*?)<\/a>/gs;
+    let m;
+    while ((m = btnRegex.exec(finalHtml)) !== null) {
+      const u = m[1].replace(/&amp;/g, '&');
+      const text = m[2].toLowerCase();
+      if (text.includes('download') && !u.includes('snvhost') && !u.includes('google.com') && !u.includes('admin') && !u.includes('t.me')) {
+        return `/api/stream-proxy?url=${encodeURIComponent(u)}&ref=${encodeURIComponent(finalReferer)}`;
+      }
+    }
   } catch {
     return null;
   }
   return null;
+}
+
+// Scrape 4KHDHub direct releases and convert top 4K & 1080p downloads into direct streams
+async function query4KHDHubDirectStreams(title, isTv, season, episode) {
+  if (!title) return [];
+  try {
+    const cleanTitle = title
+      .replace(/\(\d{4}\)/g, '')
+      .replace(/[:\-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const query = encodeURIComponent(cleanTitle);
+    const searchUrl = `https://4khdhub.one/?s=${query}`;
+
+    const searchRes = await fetch(searchUrl, {
+      headers: { 'User-Agent': USER_AGENT }
+    });
+    if (!searchRes.ok) return [];
+    const searchHtml = await searchRes.text();
+
+    const cardRegex = /<a\s+href="([^"]+)"\s+class="movie-card"[^>]*>([\s\S]*?)<\/a>/g;
+    let matchUrl = null;
+    let cardMatch;
+
+    while ((cardMatch = cardRegex.exec(searchHtml)) !== null) {
+      const href = cardMatch[1];
+      const cardInner = cardMatch[2];
+      const titleMatch = cardInner.match(/<h3\s+class="movie-card-title">([^<]+)<\/h3>/);
+      const cardTitle = titleMatch ? titleMatch[1].trim() : '';
+      const isCardTv = cardInner.includes('Series') || cardInner.includes('Season') || href.includes('-series-') || href.includes('-season-');
+
+      const normCard = cardTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const normSearch = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      if (isTv === isCardTv && (normCard === normSearch || normCard.includes(normSearch) || normSearch.includes(normCard))) {
+        matchUrl = href;
+        break;
+      }
+    }
+
+    if (!matchUrl) {
+      const firstCard = searchHtml.match(/<a\s+href="([^"]+)"\s+class="movie-card"/);
+      if (firstCard) matchUrl = firstCard[1];
+    }
+
+    if (!matchUrl) return [];
+    if (!matchUrl.startsWith('http')) matchUrl = `https://4khdhub.one${matchUrl}`;
+
+    const movieRes = await fetch(matchUrl, {
+      headers: { 'User-Agent': USER_AGENT }
+    });
+    if (!movieRes.ok) return [];
+    const movieHtml = await movieRes.text();
+
+    const directSources = [];
+    const headerRegex = /<div\s+class="download-header[^>]*data-file-id="([^"]+)"[^>]*>([\s\S]*?)<\/div>\s*<svg/g;
+    let headerMatch;
+    let idx = 0;
+
+    const itemsToResolve = [];
+
+    while ((headerMatch = headerRegex.exec(movieHtml)) !== null) {
+      const fileId = headerMatch[1];
+      const headerContent = headerMatch[2];
+
+      const titleMatch = headerContent.match(/<div\s+class="flex-1[^>]*>([\s\S]*?)<\/div>/);
+      const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+
+      if (isTv && season != null) {
+        const fullHeader = (rawTitle + ' ' + headerContent).replace(/<[^>]+>/g, ' ');
+        const sMatch = fullHeader.match(/S0?(\d+)/i) || fullHeader.match(/Season\s*(\d+)/i);
+        if (sMatch && parseInt(sMatch[1], 10) !== season) {
+          continue;
+        }
+      }
+
+      const contentIdx = movieHtml.indexOf(`id="content-${fileId}"`);
+      if (contentIdx === -1) continue;
+      const contentBlock = movieHtml.slice(contentIdx, contentIdx + 2500);
+
+      const linkMatch = contentBlock.match(/href="([^"]*(?:greenmotors|hubcloud|hubdrive)[^"]*)"/i);
+      if (!linkMatch) continue;
+
+      const linkUrl = linkMatch[1];
+      const info = parseSourceInfo(rawTitle, 'k4khdhub-direct', linkUrl);
+
+      // Resolve top 3 releases (e.g. 4K, 1080p high, 1080p)
+      itemsToResolve.push({ linkUrl, rawTitle, info });
+      if (itemsToResolve.length >= 3) break;
+    }
+
+    const resolveResults = await Promise.allSettled(
+      itemsToResolve.map(item => resolveHubCloud(item.linkUrl, matchUrl))
+    );
+
+    resolveResults.forEach((r, i) => {
+      if (r.status === 'fulfilled' && r.value) {
+        const item = itemsToResolve[i];
+        directSources.push({
+          id: `4khdhub-direct-${idx++}`,
+          url: r.value,
+          downloadUrl: item.linkUrl,
+          quality: item.info.quality === '4K' ? '4K (2160p)' : (item.info.height > 0 ? `${item.info.height}p` : item.info.quality),
+          height: item.info.height,
+          size: item.info.size,
+          format: item.info.format,
+          language: item.info.language || 'Hindi',
+          scraperName: '4KHDHub Direct Stream',
+          rawLabel: item.rawTitle,
+          isHls: false
+        });
+      }
+    });
+
+    return directSources;
+  } catch {
+    return [];
+  }
 }
 
 async function fetchSubtitles(tmdbId, isTv, season = 1, episode = 1) {
@@ -355,6 +556,7 @@ export async function onRequest(context) {
   const { request } = context;
   const url = new URL(request.url);
   const tmdbId = url.searchParams.get('tmdbId');
+  const title = url.searchParams.get('title') || '';
   const type = url.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
   const season = url.searchParams.get('season') ? parseInt(url.searchParams.get('season'), 10) : null;
   const episode = url.searchParams.get('episode') ? parseInt(url.searchParams.get('episode'), 10) : null;
@@ -371,13 +573,15 @@ export async function onRequest(context) {
     ? `https://nxsha.space/embed/tv/${tmdbId}/${season || 1}/${episode || 1}?lang=${lang}`
     : `https://nxsha.space/embed/movie/${tmdbId}?lang=${lang}`;
 
-  // Start scraper queries in parallel
+  // Start scraper queries in parallel including 4KHDHub direct releases
   const scraperPromises = TOP_FAST_SCRAPERS.map(s => queryScraper(s, tmdbId, type, season, episode, embedUrl));
   const subPromise = fetchSubtitles(tmdbId, type === 'tv', season || 1, episode || 1);
+  const direct4kPromise = query4KHDHubDirectStreams(title, type === 'tv', season || 1, episode || 1);
 
-  const [results, stremioSubs] = await Promise.all([
+  const [results, stremioSubs, direct4kResults] = await Promise.all([
     Promise.allSettled(scraperPromises),
-    subPromise
+    subPromise,
+    direct4kPromise
   ]);
 
   const allSources = [];
@@ -390,6 +594,10 @@ export async function onRequest(context) {
     }
   }
 
+  if (Array.isArray(direct4kResults)) {
+    allSources.push(...direct4kResults);
+  }
+
   // Deduplicate sources by URL
   const uniqueSources = [];
   const seenUrls = new Set();
@@ -400,10 +608,7 @@ export async function onRequest(context) {
     }
   }
 
-  // 1. Language Prioritization: Hindi sources first by default
-  // 2. Play highest possible quality first: 4K (2160p) > 1440p > 1080p > 720p > 480p > Auto
-  // 3. For same resolution: prefer larger size / bitrate, then HLS
-  // Note: All high-quality sources (1080p, 4K) are retained so user can choose them in quality picker!
+  // Size parser helper
   const parseSizeMB = (sz) => {
     if (!sz) return 0;
     const m = sz.match(/(\d+(?:\.\d+)?)\s*(GB|MB)/i);
@@ -412,27 +617,42 @@ export async function onRequest(context) {
     return m[2].toUpperCase() === 'GB' ? val * 1024 : val;
   };
 
-  uniqueSources.sort((a, b) => {
+  // Group sources by Fast HLS vs Direct Streams
+  const fastHlsStreams = uniqueSources.filter(s => s.isHls);
+  const directFileStreams = uniqueSources.filter(s => !s.isHls);
+
+  // 1. Sort Fast HLS Streams (Hindi first, then highest resolution, then size)
+  fastHlsStreams.sort((a, b) => {
     const aHindi = a.language === 'Hindi' || /hindi|hin/i.test(a.rawLabel);
     const bHindi = b.language === 'Hindi' || /hindi|hin/i.test(b.rawLabel);
-
-    // Hindi ranked first
     if (aHindi && !bHindi) return -1;
     if (!aHindi && bHindi) return 1;
-
-    // Highest resolution first
     const hDiff = (b.height || 0) - (a.height || 0);
     if (hDiff !== 0) return hDiff;
-
-    // Highest size / bitrate first
-    const sizeDiff = parseSizeMB(b.size) - parseSizeMB(a.size);
-    if (sizeDiff !== 0) return sizeDiff;
-
-    // Prefer HLS for adaptive streaming
-    return (b.isHls ? 1 : 0) - (a.isHls ? 1 : 0);
+    return parseSizeMB(b.size) - parseSizeMB(a.size);
   });
 
-  const candidateSources = uniqueSources;
+  // 2. Sort Direct Streams (4KHDHub, etc.): Hindi first, then highest resolution (4K > 1080p > 720p), then size
+  directFileStreams.sort((a, b) => {
+    const aHindi = a.language === 'Hindi' || /hindi|hin/i.test(a.rawLabel);
+    const bHindi = b.language === 'Hindi' || /hindi|hin/i.test(b.rawLabel);
+    if (aHindi && !bHindi) return -1;
+    if (!aHindi && bHindi) return 1;
+    const hDiff = (b.height || 0) - (a.height || 0);
+    if (hDiff !== 0) return hDiff;
+    return parseSizeMB(b.size) - parseSizeMB(a.size);
+  });
+
+  // Keep current fast server as primarySource so initial stream starts instantly in <1s.
+  // Directly append 4K & 1080p download streams right after it so they are listed in Quality Picker!
+  const candidateSources = [];
+  if (fastHlsStreams.length > 0) {
+    candidateSources.push(fastHlsStreams[0]); // Primary instant stream
+    candidateSources.push(...directFileStreams); // 4K & 1080p downloadable streams
+    candidateSources.push(...fastHlsStreams.slice(1)); // Remaining HLS streams (e.g. 480p)
+  } else {
+    candidateSources.push(...directFileStreams);
+  }
 
   // Deduplicate subtitles by URL
   const uniqueSubs = [];
