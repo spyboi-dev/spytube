@@ -66,47 +66,85 @@ function decodeGreenMotorsToken(token) {
   }
 }
 
-function parseDownloadInfo(rawQuality) {
-  const qLower = (rawQuality || '').toLowerCase();
+function parseDownloadInfo(rawText, headerContent = '') {
+  // Strip out site name '4khdhub' so it doesn't trigger false 4K matches
+  const clean = (rawText || '').replace(/4k[\-_]?hdhub/gi, '');
+  const block = (headerContent || clean);
 
-  let quality = 'HD';
-  let height = 720;
-  if (qLower.includes('2160') || qLower.includes('4k')) {
-    quality = '4K (2160p)';
+  // 1. Extract badges if HTML is present
+  const badges = [];
+  const badgeRegex = /<span\s+class="badge"[^>]*>([\s\S]*?)<\/span>/gi;
+  let bMatch;
+  while ((bMatch = badgeRegex.exec(block)) !== null) {
+    const bText = bMatch[1].replace(/<[^>]+>/g, ' ').trim();
+    if (bText && !bText.toLowerCase().includes('4khdhub')) {
+      badges.push(bText);
+    }
+  }
+
+  // 2. Extract size
+  let size = '';
+  for (const b of badges) {
+    if (/\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/i.test(b)) {
+      size = b.toUpperCase();
+      break;
+    }
+  }
+  if (!size) {
+    const sm = clean.match(/(\d+(?:\.\d+)?\s*(?:GB|MB))/i);
+    if (sm) size = sm[1].toUpperCase();
+  }
+
+  // 3. Extract quality (strictly check for 4K / 2160p without false positives)
+  const fullText = (clean + ' ' + badges.join(' ')).toLowerCase();
+  let quality = '1080p';
+  let height = 1080;
+  if (fullText.includes('2160') || /\b4k\b/.test(fullText) || fullText.includes('uhd')) {
+    quality = '4K';
     height = 2160;
-  } else if (qLower.includes('1440') || qLower.includes('2k')) {
+  } else if (fullText.includes('1440') || /\b2k\b/.test(fullText)) {
     quality = '1440p';
     height = 1440;
-  } else if (qLower.includes('1080') || qLower.includes('fhd')) {
-    quality = '1080p FHD';
+  } else if (fullText.includes('1080') || fullText.includes('fhd')) {
+    quality = '1080p';
     height = 1080;
-  } else if (qLower.includes('720') || (qLower.includes('hd') && !qLower.includes('hdhub'))) {
-    quality = '720p HD';
+  } else if (fullText.includes('720') || (fullText.includes('hd') && !fullText.includes('hdhub'))) {
+    quality = '720p';
     height = 720;
-  } else if (qLower.includes('480') || qLower.includes('sd')) {
-    quality = '480p SD';
+  } else if (fullText.includes('480') || fullText.includes('sd')) {
+    quality = '480p';
     height = 480;
   }
 
-  const sizeMatch = rawQuality.match(/(\d+(?:\.\d+)?\s*(?:GB|MB|gb|mb))/);
-  const size = sizeMatch ? sizeMatch[1].toUpperCase() : 'Direct Video';
-
+  // 4. Extract format & audio tags
   const tags = [];
-  if (qLower.includes('hdr')) tags.push('HDR');
-  if (qLower.includes('10bit') || qLower.includes('10-bit')) tags.push('10-bit');
-  if (qLower.includes('hevc') || qLower.includes('x265') || qLower.includes('h.265')) tags.push('HEVC');
-  if (qLower.includes('remux')) tags.push('REMUX');
-  if (qLower.includes('bluray') || qLower.includes('blu-ray')) tags.push('BluRay');
-  if (qLower.includes('web-dl') || qLower.includes('webrip')) tags.push('WEB-DL');
+  if (fullText.includes('hdr')) tags.push('HDR');
+  if (fullText.includes('10bit') || fullText.includes('10-bit')) tags.push('10-bit');
+  if (fullText.includes('hevc') || fullText.includes('x265') || fullText.includes('h.265') || fullText.includes('h265')) tags.push('HEVC');
+  if (fullText.includes('remux')) tags.push('REMUX');
+  if (fullText.includes('bluray') || fullText.includes('blu-ray')) tags.push('BluRay');
+  if (fullText.includes('web-dl') || fullText.includes('webrip')) tags.push('WEB-DL');
 
-  let language = 'Hindi';
-  if (qLower.includes('hindi') || qLower.includes('hin') || qLower.includes('हिन्दी')) language = 'Hindi';
-  else if (qLower.includes('english') || qLower.includes('eng')) language = 'English';
-  else if (qLower.includes('tamil') || qLower.includes('tam')) language = 'Tamil';
-  else if (qLower.includes('telugu') || qLower.includes('tel')) language = 'Telugu';
+  let language = 'Hindi + English';
+  for (const b of badges) {
+    if (b.toLowerCase().includes('hindi') || b.toLowerCase().includes('english') || b.toLowerCase().includes('tamil')) {
+      language = b;
+      break;
+    }
+  }
+  if (!language || language === 'Hindi + English') {
+    if (fullText.includes('hindi') && fullText.includes('english')) language = 'Hindi, English';
+    else if (fullText.includes('hindi') || fullText.includes('hin') || fullText.includes('हिन्दी')) language = 'Hindi';
+    else if (fullText.includes('english') || fullText.includes('eng')) language = 'English';
+    else if (fullText.includes('tamil') || fullText.includes('tam')) language = 'Tamil';
+  }
 
-  const format = tags.length ? tags.join(' • ') : 'BluRay Quality';
-  return { quality, height, size, format, language, sourceName: '4KHDHub' };
+  if (language && !tags.includes(language)) {
+    tags.push(language);
+  }
+
+  const format = tags.length ? tags.join(' • ') : 'BluRay • Hindi, English';
+  return { quality, height, size: size || 'Fast Download', format, language, description: format, sourceName: '4KHDHub' };
 }
 
 // 1. Query 4KHDHub via NxSha Encrypted Extractor API
@@ -147,7 +185,7 @@ async function query4KHDHubNxSha(tmdbId, type, season, episode, embedUrl) {
         const src = data.sources[i];
         if (!src.url || src.isEmbed) continue;
 
-        const raw = [src.quality, src.title, src.language, src.label, '4KHDHub'].filter(Boolean).join(' ');
+        const raw = [src.quality, src.title, src.language, src.label].filter(Boolean).join(' ');
         const info = parseDownloadInfo(raw);
 
         downloads.push({
@@ -158,6 +196,7 @@ async function query4KHDHubNxSha(tmdbId, type, season, episode, embedUrl) {
           height: info.height,
           size: info.size,
           format: info.format,
+          description: info.description,
           language: info.language,
           source: '4KHDHub',
           rawLabel: raw
@@ -270,7 +309,7 @@ async function query4KHDHubDirect(title, isTv, season, episode) {
         } catch (_) {}
       }
 
-      const info = parseDownloadInfo(rawTitle);
+      const info = parseDownloadInfo(rawTitle, headerContent);
 
       downloads.push({
         id: `4khdhub-direct-${idx++}`,
@@ -280,6 +319,7 @@ async function query4KHDHubDirect(title, isTv, season, episode) {
         height: info.height,
         size: info.size,
         format: info.format,
+        description: info.description,
         language: info.language,
         source: '4KHDHub',
         rawLabel: rawTitle
