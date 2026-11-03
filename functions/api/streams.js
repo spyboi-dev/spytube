@@ -62,16 +62,17 @@ function decrypt(base64Url) {
 }
 
 function parseSourceInfo(rawLabel, scraper, url = '') {
-  const qLower = (rawLabel || '').toLowerCase();
+  const cleanRaw = (rawLabel || '').replace(/4k[\-_]?hdhub(?:\.[a-z]+)?/gi, '').replace(/k4khdhub[\-_]?direct/gi, '');
+  const qLower = cleanRaw.toLowerCase();
   const urlLower = (url || '').toLowerCase();
 
   let quality = 'Auto';
   let height = 0;
 
-  if (qLower.includes('2160') || qLower.includes('4k')) {
+  if (qLower.includes('2160') || /\b4k\b/.test(qLower) || qLower.includes('uhd')) {
     quality = '4K (2160p)';
     height = 2160;
-  } else if (qLower.includes('1440') || qLower.includes('2k')) {
+  } else if (qLower.includes('1440') || /\b2k\b/.test(qLower)) {
     quality = '1440p';
     height = 1440;
   } else if (qLower.includes('1080') || qLower.includes('fhd')) {
@@ -136,6 +137,8 @@ function parseSourceInfo(rawLabel, scraper, url = '') {
   else if (qLower.includes('bengali') || qLower.includes('ben')) language = 'Bengali';
   else if (qLower.includes('malayalam') || qLower.includes('mal')) language = 'Malayalam';
   else if (qLower.includes('kannada') || qLower.includes('kan')) language = 'Kannada';
+  else if (qLower.includes('korean') || qLower.includes('kor')) language = 'Korean';
+  else if (qLower.includes('japanese') || qLower.includes('jpn')) language = 'Japanese';
 
   const providerNames = {
     'k4khdhub-direct': '4KHDHub',
@@ -177,6 +180,69 @@ function decodeGreenMotorsToken(token) {
   }
 }
 
+const HUBCLOUD_SEED_TOKEN = 'RkpLTkxCeExvTysvNUFyQlRUSUxneEF2ZUdVT2UxaUpyS09lVmMwRXNtWT0=';
+
+function extractDirectStreamFromHtml(finalHtml, finalReferer) {
+  if (!finalHtml) return null;
+
+  // 1. Cloudflare R2
+  const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/i);
+  if (r2Match) {
+    const raw = r2Match[1].replace(/&amp;/g, '&');
+    return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+  }
+
+  // 2. Google Cloud Storage
+  const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/i);
+  if (gcsMatch) {
+    const raw = gcsMatch[1].replace(/&amp;/g, '&');
+    return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+  }
+
+  // 3. Workers
+  const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/i);
+  if (workersMatch) {
+    const raw = workersMatch[1].replace(/&amp;/g, '&');
+    return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+  }
+
+  // 4. GPDL
+  const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/i);
+  if (gpdlMatch) {
+    const raw = gpdlMatch[1].replace(/&amp;/g, '&');
+    return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+  }
+
+  // 5. FuckingFast
+  const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/i);
+  if (ffMatch) {
+    return ffMatch[1].replace(/&amp;/g, '&');
+  }
+
+  // 6. Direct button download links (excluding step-1 hubcloud.php and ad links)
+  const btnRegex = /<a[^>]+href=["'](https:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = btnRegex.exec(finalHtml)) !== null) {
+    const u = m[1].replace(/&amp;/g, '&');
+    const text = m[2].replace(/<[^>]+>/g, ' ').toLowerCase();
+    if (
+      (text.includes('download') || text.includes('fsl') || text.includes('10gbps')) &&
+      !u.includes('hubcloud.php') &&
+      !u.includes('snvhost') &&
+      !u.includes('google.com') &&
+      !u.includes('admin') &&
+      !u.includes('t.me') &&
+      !u.includes('winexch') &&
+      !u.includes('tinyurl') &&
+      !u.includes('a-ads')
+    ) {
+      return `/api/stream-proxy?url=${encodeURIComponent(u)}&ref=${encodeURIComponent(finalReferer)}`;
+    }
+  }
+
+  return null;
+}
+
 async function resolveHubCloud(buttonUrl, pageReferer = '') {
   try {
     let hubUrl = buttonUrl;
@@ -201,73 +267,57 @@ async function resolveHubCloud(buttonUrl, pageReferer = '') {
       return `/api/stream-proxy?url=${encodeURIComponent(hubUrl)}&ref=https://gamerxyt.com/`;
     }
 
-    if (!hubUrl.includes('hubcloud') && !hubUrl.includes('hubdrive') && !hubUrl.includes('gamerxyt')) {
-      return null;
-    }
+    // Extract HubCloud drive ID (e.g. https://hubcloud.ist/drive/333vvi1lsikjorv -> 333vvi1lsikjorv).
+    // Calling gamerxyt.com/hubcloud.php directly bypasses hubcloud.ist's Cloudflare Worker 403 block.
+    const driveIdMatch = hubUrl.match(/\/drive\/([a-zA-Z0-9_-]+)/);
+    let html1 = '';
+    let referer1 = hubUrl;
 
-    const res1 = await fetch(hubUrl, {
-      headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' }
-    });
-    if (!res1.ok) return null;
-    const html1 = await res1.text();
-
-    const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/);
-    const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
-
-    let finalHtml = html1;
-    let finalReferer = hubUrl;
-    if (gamerUrl) {
-      const res2 = await fetch(gamerUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl }
+    if (driveIdMatch) {
+      const driveId = driveIdMatch[1];
+      const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(HUBCLOUD_SEED_TOKEN)}`;
+      const seedRes = await fetch(seedUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
       });
-      if (res2.ok) {
-        finalHtml = await res2.text();
-        finalReferer = gamerUrl;
+      if (seedRes.ok) {
+        const text = await seedRes.text();
+        if (text && text.length > 50) {
+          html1 = text;
+          referer1 = seedUrl;
+        }
       }
     }
 
-    // 1. Cloudflare R2
-    const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/);
-    if (r2Match) {
-      const raw = r2Match[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+    if (!html1) {
+      if (!hubUrl.includes('hubcloud') && !hubUrl.includes('hubdrive') && !hubUrl.includes('gamerxyt')) {
+        return null;
+      }
+      const res1 = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' }
+      });
+      if (!res1.ok) return null;
+      html1 = await res1.text();
     }
 
-    // 2. Google Cloud Storage
-    const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/);
-    if (gcsMatch) {
-      const raw = gcsMatch[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
+    // If html1 already contains the direct R2 / GCS stream link, return it immediately
+    const immediateDirect = extractDirectStreamFromHtml(html1, referer1);
+    if (immediateDirect) {
+      return immediateDirect;
     }
 
-    // 3. Workers
-    const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/);
-    if (workersMatch) {
-      const raw = workersMatch[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
-    }
+    // Otherwise extract the fresh gamerxyt.com/hubcloud.php?host=hubcloud&id=...&token=... link
+    const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/i)
+      || html1.match(/url\s*=\s*['"](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)['"]/i);
+    const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
 
-    // 4. GPDL
-    const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/);
-    if (gpdlMatch) {
-      const raw = gpdlMatch[1].replace(/&amp;/g, '&');
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}&ref=${encodeURIComponent(finalReferer)}`;
-    }
-
-    // 5. FuckingFast
-    const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/);
-    if (ffMatch) {
-      return ffMatch[1].replace(/&amp;/g, '&');
-    }
-
-    // 6. Direct button download links
-    const btnRegex = /<a[^>]+href=["'](https:\/\/[^"']+)["'][^>]*>(.*?)<\/a>/gs;
-    let m;
-    while ((m = btnRegex.exec(finalHtml)) !== null) {
-      const u = m[1].replace(/&amp;/g, '&');
-      const text = m[2].toLowerCase();
-      if (text.includes('download') && !u.includes('snvhost') && !u.includes('google.com') && !u.includes('admin') && !u.includes('t.me')) {
-        return `/api/stream-proxy?url=${encodeURIComponent(u)}&ref=${encodeURIComponent(finalReferer)}`;
+    if (gamerUrl) {
+      const res2 = await fetch(gamerUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+      });
+      if (res2.ok) {
+        const html2 = await res2.text();
+        const resolved = extractDirectStreamFromHtml(html2, gamerUrl);
+        if (resolved) return resolved;
       }
     }
   } catch {
@@ -341,10 +391,10 @@ async function query4KHDHubDirectStreams(title, isTv, season, episode) {
 
       const titleMatch = headerContent.match(/<div\s+class="flex-1[^>]*>([\s\S]*?)<\/div>/);
       const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+      const fullHeaderText = (rawTitle + ' ' + headerContent).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
       if (isTv && season != null) {
-        const fullHeader = (rawTitle + ' ' + headerContent).replace(/<[^>]+>/g, ' ');
-        const sMatch = fullHeader.match(/S0?(\d+)/i) || fullHeader.match(/Season\s*(\d+)/i);
+        const sMatch = fullHeaderText.match(/S0?(\d+)/i) || fullHeaderText.match(/Season\s*(\d+)/i);
         if (sMatch && parseInt(sMatch[1], 10) !== season) {
           continue;
         }
@@ -354,14 +404,15 @@ async function query4KHDHubDirectStreams(title, isTv, season, episode) {
       if (contentIdx === -1) continue;
       const contentBlock = movieHtml.slice(contentIdx, contentIdx + 2500);
 
-      const linkMatch = contentBlock.match(/href="([^"]*(?:greenmotors|hubcloud|hubdrive)[^"]*)"/i);
-      if (!linkMatch) continue;
+      // Prefer HubCloud link over HubDrive because HubCloud resolves directly to Cloudflare R2
+      const hubCloudMatch = contentBlock.match(/<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?HubCloud[\s\S]*?<\/a>/i);
+      const fallbackMatch = contentBlock.match(/href="([^"]*(?:greenmotors|hubcloud|hubdrive)[^"]*)"/i);
+      const linkUrl = hubCloudMatch ? hubCloudMatch[1] : (fallbackMatch ? fallbackMatch[1] : null);
+      if (!linkUrl) continue;
 
-      const linkUrl = linkMatch[1];
-      const info = parseSourceInfo(rawTitle, 'k4khdhub-direct', linkUrl);
+      const info = parseSourceInfo(fullHeaderText, 'k4khdhub-direct', linkUrl);
 
-      // Resolve top 3 releases (e.g. 4K, 1080p high, 1080p)
-      itemsToResolve.push({ linkUrl, rawTitle, info });
+      itemsToResolve.push({ linkUrl, rawTitle: fullHeaderText, info });
       if (itemsToResolve.length >= 3) break;
     }
 
@@ -376,12 +427,12 @@ async function query4KHDHubDirectStreams(title, isTv, season, episode) {
           id: `4khdhub-direct-${idx++}`,
           url: r.value,
           downloadUrl: item.linkUrl,
-          quality: item.info.quality === '4K' ? '4K (2160p)' : (item.info.height > 0 ? `${item.info.height}p` : item.info.quality),
+          quality: item.info.quality === '4K' ? '4K (2160p)' : (item.info.height > 0 ? (item.info.height >= 2160 ? '4K (2160p)' : `${item.info.height}p`) : item.info.quality),
           height: item.info.height,
           size: item.info.size,
           format: item.info.format,
           language: item.info.language || 'Hindi',
-          scraperName: '4KHDHub Direct Stream',
+          scraperName: '4KHDHub',
           rawLabel: item.rawTitle,
           isHls: false
         });
@@ -472,7 +523,8 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
         'User-Agent': USER_AGENT,
         'Referer': embedUrl,
         'Origin': 'https://nxsha.space'
-      }
+      },
+      signal: AbortSignal.timeout(5000)
     });
 
     if (!res.ok) return { sources: [], subtitles: [] };
@@ -485,52 +537,76 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
     const subtitles = [];
 
     if (Array.isArray(data.sources)) {
-      for (let i = 0; i < data.sources.length; i++) {
-        const src = data.sources[i];
-        if (!src.url || src.isEmbed) continue;
+      let hubCloudCount = 0;
+      const candidateList = data.sources.filter(src => {
+        if (!src || !src.url || src.isEmbed) return false;
+        const u = (src.org_uri && !src.org_uri.includes('workers.dev')) ? src.org_uri : src.url;
+        if (u.includes('hubdrive')) return false;
+        if (u.includes('hubcloud')) {
+          if (hubCloudCount >= 4) return false;
+          hubCloudCount++;
+        }
+        return true;
+      });
 
-        let playableUrl = (src.org_uri && !src.org_uri.includes('workers.dev')) ? src.org_uri : src.url;
-        if (playableUrl.includes('spytube-proxy.spyboy.workers.dev')) continue;
-        if (playableUrl.includes('cdn.itsnitrox.tech')) continue;
+      const processed = await Promise.all(
+        candidateList.map(async (src, i) => {
+          if (!src.url || src.isEmbed) return null;
 
-        if (playableUrl.includes('workers.dev/?url=')) {
-          const m = playableUrl.match(/workers\.dev\/\?url=([^&]+)/);
-          if (m && m[1]) {
-            playableUrl = decodeURIComponent(m[1]);
+          let playableUrl = (src.org_uri && !src.org_uri.includes('workers.dev')) ? src.org_uri : src.url;
+          if (playableUrl.includes('spytube-proxy.spyboy.workers.dev')) return null;
+          if (playableUrl.includes('cdn.itsnitrox.tech')) return null;
+
+          if (playableUrl.includes('workers.dev/?url=')) {
+            const m = playableUrl.match(/workers\.dev\/\?url=([^&]+)/);
+            if (m && m[1]) {
+              playableUrl = decodeURIComponent(m[1]);
+            }
           }
-        }
 
-        if (playableUrl.includes('hubcloud') || playableUrl.includes('hubdrive')) {
-          const resolved = await resolveHubCloud(playableUrl);
-          if (resolved) {
-            playableUrl = resolved;
-          } else {
-            // Unresolved HTML drive landing page - cannot be played in <video>! Skip for player sources
-            continue;
+          const origUrl = playableUrl;
+
+          if (playableUrl.includes('hubcloud') || playableUrl.includes('hubdrive')) {
+            const resolved = await resolveHubCloud(playableUrl);
+            if (resolved) {
+              playableUrl = resolved;
+            } else {
+              // Unresolved HTML drive landing page - cannot be played in <video>! Skip for player sources
+              return null;
+            }
           }
-        }
 
-        // Also check if raw URL is an HTML landing page
-        if ((playableUrl.includes('/drive/') || playableUrl.includes('/file/')) && !playableUrl.includes('/api/stream-proxy') && !playableUrl.includes('.m3u8') && !playableUrl.includes('.mp4')) {
-          continue;
-        }
+          // Also check if raw URL is an HTML landing/embed page
+          if (
+            playableUrl.includes('#') ||
+            playableUrl.includes('hubstream') ||
+            playableUrl.includes('hdstream4u') ||
+            ((playableUrl.includes('/drive/') || playableUrl.includes('/file/')) && !playableUrl.includes('/api/stream-proxy') && !playableUrl.includes('.m3u8') && !playableUrl.includes('.mp4'))
+          ) {
+            return null;
+          }
 
-        const raw = [src.quality, src.title, src.language, src.label, scraper].filter(Boolean).join(' ');
-        const info = parseSourceInfo(raw, scraper, playableUrl);
+          const raw = [src.quality, src.title, src.language, src.label].filter(Boolean).join(' ');
+          const info = parseSourceInfo(raw, scraper, playableUrl);
 
-        sources.push({
-          id: `${scraper}-${i}`,
-          url: playableUrl,
-          downloadUrl: playableUrl,
-          quality: info.quality,
-          height: info.height,
-          size: info.size,
-          format: info.format,
-          language: info.language,
-          scraperName: info.scraperName,
-          rawLabel: raw,
-          isHls: playableUrl.includes('.m3u8') || playableUrl.toLowerCase().includes('hls')
-        });
+          return {
+            id: `${scraper}-${i}`,
+            url: playableUrl,
+            downloadUrl: origUrl,
+            quality: info.quality,
+            height: info.height,
+            size: info.size,
+            format: info.format,
+            language: info.language,
+            scraperName: info.scraperName,
+            rawLabel: raw,
+            isHls: playableUrl.includes('.m3u8') || playableUrl.toLowerCase().includes('hls')
+          };
+        })
+      );
+
+      for (const item of processed) {
+        if (item) sources.push(item);
       }
     }
 
@@ -598,12 +674,23 @@ export async function onRequest(context) {
     allSources.push(...direct4kResults);
   }
 
-  // Deduplicate sources by URL
+  // Deduplicate sources by canonical key (merging duplicate 4KHDHub presigned URLs)
   const uniqueSources = [];
-  const seenUrls = new Set();
+  const seenKeys = new Set();
   for (const s of allSources) {
-    if (!seenUrls.has(s.url)) {
-      seenUrls.add(s.url);
+    let key = s.url;
+    if (s.scraperName && s.scraperName.includes('4KHDHub') && s.size && /\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/i.test(s.size)) {
+      key = `4khdhub:${s.height}:${s.size}:${s.language}`;
+    } else if (s.url.startsWith('/api/stream-proxy')) {
+      try {
+        const inner = new URL('https://spytube.in' + s.url).searchParams.get('url') || s.url;
+        key = inner.split('?')[0];
+      } catch {
+        key = s.url;
+      }
+    }
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
       uniqueSources.push(s);
     }
   }
@@ -675,7 +762,7 @@ export async function onRequest(context) {
     headers: {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=600'
+      'Cache-Control': 'no-store'
     }
   });
 }

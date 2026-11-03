@@ -51,6 +51,15 @@ export async function onRequest(context) {
     responseHeaders.delete('x-frame-options');
     responseHeaders.delete('content-security-policy');
 
+    // When streaming into <video>, remove attachment disposition and ensure playable video MIME type
+    if (!url.searchParams.get('dl')) {
+      responseHeaders.delete('content-disposition');
+      const ct = (responseHeaders.get('content-type') || '').toLowerCase();
+      if (!ct || ct.includes('octet-stream')) {
+        responseHeaders.set('content-type', 'video/mp4');
+      }
+    }
+
     return new Response(upstreamRes.body, {
       status: upstreamRes.status,
       statusText: upstreamRes.statusText,
