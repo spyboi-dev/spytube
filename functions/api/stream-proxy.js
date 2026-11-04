@@ -1,7 +1,145 @@
 /**
  * SPYTube — Stream & Media Range Proxy
- * Forwards high-bitrate video streams & downloads with proper Referer, Range headers, and CORS
+ * Forwards high-bitrate video streams & downloads with proper Referer, Range headers, and CORS.
+ * Also supports on-the-fly HubCloud / GreenMotors resolution to direct R2 / GCS streams.
  */
+
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const SEED_TOKEN_1 = 'RkpLTkxCeExvTysvNUFyQlRUSUxnMVoyYlg1WEdSN1l4OUFQYTFTQlV2WT0=';
+const SEED_TOKEN_2 = 'cFMwTk9udG1RakxmaFpKdnpUT0hPTE5EWThjc0lHRWlSa1hQUklNZ1RqQT0=';
+
+function rot13(s) {
+  return s.replace(/[a-zA-Z]/g, c => {
+    const base = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode((c.charCodeAt(0) - base + 13) % 26 + base);
+  });
+}
+
+function decodeGreenMotorsToken(token) {
+  try {
+    const s1 = Buffer.from(token, 'base64').toString('utf8');
+    const s2 = Buffer.from(s1, 'base64').toString('utf8');
+    const s3 = rot13(s2);
+    const s4 = Buffer.from(s3, 'base64').toString('utf8');
+    const json = JSON.parse(s4);
+    if (!json.o) return null;
+    return Buffer.from(json.o, 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function extractRawDirectUrlFromHtml(finalHtml) {
+  if (!finalHtml) return null;
+  const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/i);
+  if (r2Match) return r2Match[1].replace(/&amp;/g, '&');
+  const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/i);
+  if (gcsMatch) return gcsMatch[1].replace(/&amp;/g, '&');
+  const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/i);
+  if (workersMatch) return workersMatch[1].replace(/&amp;/g, '&');
+  const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/i);
+  if (gpdlMatch) return gpdlMatch[1].replace(/&amp;/g, '&');
+  const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/i);
+  if (ffMatch) return ffMatch[1].replace(/&amp;/g, '&');
+  const pixelMatch = finalHtml.match(/href=["'](https:\/\/pixeldrain\.[^/]+\/u\/([a-zA-Z0-9_-]+))["']/i);
+  if (pixelMatch) return `https://pixeldrain.dev/api/file/${pixelMatch[2]}`;
+  return null;
+}
+
+async function resolveHubCloudRaw(inputUrl) {
+  try {
+    let hubUrl = inputUrl;
+    if (hubUrl.includes('greenmotors')) {
+      const gmRes = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://4khdhub.one/' }
+      });
+      if (gmRes.ok) {
+        const gmHtml = await gmRes.text();
+        const tokenMatch = gmHtml.match(/s\(\s*['"]o['"]\s*,\s*['"]([^'"]+)['"]/);
+        if (tokenMatch) {
+          const decoded = decodeGreenMotorsToken(tokenMatch[1]);
+          if (decoded) hubUrl = decoded;
+        }
+      }
+    }
+
+    const driveIdMatch = hubUrl.match(/\/drive\/([a-zA-Z0-9_-]+)/);
+    if (!driveIdMatch) return null;
+    const driveId = driveIdMatch[1];
+
+    // Pick a seed token whose embedded driveId differs so gamerxyt.com always mints a fresh token
+    const candidateTokens = [];
+    if (globalThis.__HUBCLOUD_TOKEN) candidateTokens.push(globalThis.__HUBCLOUD_TOKEN);
+    if (driveId === '333vvi1lsikjorv') {
+      candidateTokens.push(SEED_TOKEN_2, SEED_TOKEN_1);
+    } else {
+      candidateTokens.push(SEED_TOKEN_1, SEED_TOKEN_2);
+    }
+
+    let html1 = '';
+    for (const tok of candidateTokens) {
+      const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(tok)}`;
+      const seedRes = await fetch(seedUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+      });
+      if (seedRes.ok) {
+        const text = await seedRes.text();
+        if (text && text.length > 50) {
+          html1 = text;
+          break;
+        }
+      }
+    }
+
+    // Fallback if seed tokens expired after long idle period: fetch fresh token via allorigins relay
+    if (!html1) {
+      try {
+        const relayUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(`https://hubcloud.ist/drive/${driveId}`)}`;
+        const relayRes = await fetch(relayUrl, { headers: { 'User-Agent': USER_AGENT } });
+        if (relayRes.ok) {
+          const relayText = await relayRes.text();
+          const tokMatch = relayText.match(/token=([a-zA-Z0-9+/=%_-]+)/);
+          if (tokMatch && tokMatch[1]) {
+            const freshToken = decodeURIComponent(tokMatch[1]);
+            globalThis.__HUBCLOUD_TOKEN = freshToken;
+            const freshGamerUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(freshToken)}`;
+            const r2Res = await fetch(freshGamerUrl, {
+              headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+            });
+            if (r2Res.ok) {
+              html1 = await r2Res.text();
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!html1) return null;
+
+    const immediate = extractRawDirectUrlFromHtml(html1);
+    if (immediate) return immediate;
+
+    const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/i)
+      || html1.match(/url\s*=\s*['"](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)['"]/i);
+    const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
+    if (!gamerUrl) return null;
+
+    // Cache the newly minted token from gamerxyt.com so future calls stay perpetually fresh
+    const newTokMatch = gamerUrl.match(/[?&]token=([^&"']+)/);
+    if (newTokMatch && newTokMatch[1]) {
+      globalThis.__HUBCLOUD_TOKEN = decodeURIComponent(newTokMatch[1]);
+    }
+
+    const res2 = await fetch(gamerUrl, {
+      headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+    });
+    if (!res2.ok) return null;
+    const html2 = await res2.text();
+    return extractRawDirectUrlFromHtml(html2);
+  } catch {
+    return null;
+  }
+}
 
 export async function onRequest(context) {
   const { request } = context;
@@ -28,9 +166,52 @@ export async function onRequest(context) {
     });
   }
 
+  // On-the-fly HubCloud / GreenMotors resolution if targetUrl is a drive landing page
+  if (
+    targetUrl.includes('/drive/') ||
+    targetUrl.includes('greenmotors') ||
+    (targetUrl.includes('hubcloud') && !targetUrl.includes('gpdl.hubcloud') && !targetUrl.includes('cloudflarestorage'))
+  ) {
+    const resolvedDirect = await resolveHubCloudRaw(targetUrl);
+    if (resolvedDirect) {
+      if (url.searchParams.get('resolve')) {
+        return new Response(JSON.stringify({ directUrl: resolvedDirect }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+      if (
+        url.searchParams.get('dl') ||
+        /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com/i.test(resolvedDirect)
+      ) {
+        return Response.redirect(resolvedDirect, 302);
+      }
+      const proxyRedirectUrl = new URL('/api/stream-proxy', url.origin);
+      proxyRedirectUrl.searchParams.set('url', resolvedDirect);
+      proxyRedirectUrl.searchParams.set('ref', 'https://gamerxyt.com/');
+      return Response.redirect(proxyRedirectUrl.toString(), 302);
+    }
+    if (url.searchParams.get('resolve')) {
+      return new Response(JSON.stringify({ directUrl: null }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+  } else if (url.searchParams.get('resolve')) {
+    return new Response(JSON.stringify({ directUrl: targetUrl }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+    });
+  }
+
+  // Direct 302 redirect to Cloudflare R2 / Google Cloud Storage signed URLs so <video> Range seeks run at native edge speed
+  if (/cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com/i.test(targetUrl)) {
+    return Response.redirect(targetUrl, 302);
+  }
+
   const range = request.headers.get('range');
   const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'User-Agent': USER_AGENT,
     'Referer': referer,
     'Origin': new URL(referer).origin
   };

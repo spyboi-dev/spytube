@@ -140,21 +140,8 @@ function parseSourceInfo(rawLabel, scraper, url = '') {
   else if (qLower.includes('korean') || qLower.includes('kor')) language = 'Korean';
   else if (qLower.includes('japanese') || qLower.includes('jpn')) language = 'Japanese';
 
-  const providerNames = {
-    'k4khdhub-direct': '4KHDHub',
-    'hdhub4u-direct': 'HDHub4u',
-    'castle': 'Castle Zen',
-    'awsind': 'AWSInd',
-    'purstream': 'Purstream',
-    'rive-citadel': 'Rive',
-    'rive-hindicast': 'Rive Hindi',
-    'streamflix': 'StreamFlix',
-    'filmyfly-direct': 'FilmyFly',
-    'bdxs': 'BDXS',
-    'stvv': 'STVV'
-  };
-
-  const scraperName = providerNames[scraper] || scraper;
+  const isDirectProvider = scraper === 'k4khdhub-direct' || scraper === 'hdhub4u-direct';
+  const scraperName = isDirectProvider ? 'SPYTube Direct' : 'SPYTube';
 
   return { quality, height, size, format, language, scraperName };
 }
@@ -180,7 +167,8 @@ function decodeGreenMotorsToken(token) {
   }
 }
 
-const HUBCLOUD_SEED_TOKEN = 'RkpLTkxCeExvTysvNUFyQlRUSUxneEF2ZUdVT2UxaUpyS09lVmMwRXNtWT0=';
+const SEED_TOKEN_1 = 'RkpLTkxCeExvTysvNUFyQlRUSUxnMVoyYlg1WEdSN1l4OUFQYTFTQlV2WT0=';
+const SEED_TOKEN_2 = 'cFMwTk9udG1RakxmaFpKdnpUT0hPTE5EWThjc0lHRWlSa1hQUklNZ1RqQT0=';
 
 function extractDirectStreamFromHtml(finalHtml, finalReferer) {
   if (!finalHtml) return null;
@@ -268,35 +256,61 @@ async function resolveHubCloud(buttonUrl, pageReferer = '') {
     }
 
     // Extract HubCloud drive ID (e.g. https://hubcloud.ist/drive/333vvi1lsikjorv -> 333vvi1lsikjorv).
-    // Calling gamerxyt.com/hubcloud.php directly bypasses hubcloud.ist's Cloudflare Worker 403 block.
     const driveIdMatch = hubUrl.match(/\/drive\/([a-zA-Z0-9_-]+)/);
     let html1 = '';
     let referer1 = hubUrl;
 
     if (driveIdMatch) {
       const driveId = driveIdMatch[1];
-      const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(HUBCLOUD_SEED_TOKEN)}`;
-      const seedRes = await fetch(seedUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
-      });
-      if (seedRes.ok) {
-        const text = await seedRes.text();
-        if (text && text.length > 50) {
-          html1 = text;
-          referer1 = seedUrl;
+      const candidateTokens = [];
+      if (globalThis.__HUBCLOUD_TOKEN) candidateTokens.push(globalThis.__HUBCLOUD_TOKEN);
+      if (driveId === '333vvi1lsikjorv') {
+        candidateTokens.push(SEED_TOKEN_2, SEED_TOKEN_1);
+      } else {
+        candidateTokens.push(SEED_TOKEN_1, SEED_TOKEN_2);
+      }
+
+      for (const tok of candidateTokens) {
+        const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(tok)}`;
+        const seedRes = await fetch(seedUrl, {
+          headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+        });
+        if (seedRes.ok) {
+          const text = await seedRes.text();
+          if (text && text.length > 50) {
+            html1 = text;
+            referer1 = seedUrl;
+            break;
+          }
         }
+      }
+
+      if (!html1) {
+        try {
+          const relayUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(`https://hubcloud.ist/drive/${driveId}`)}`;
+          const relayRes = await fetch(relayUrl, { headers: { 'User-Agent': USER_AGENT } });
+          if (relayRes.ok) {
+            const relayText = await relayRes.text();
+            const tokMatch = relayText.match(/token=([a-zA-Z0-9+/=%_-]+)/);
+            if (tokMatch && tokMatch[1]) {
+              const freshToken = decodeURIComponent(tokMatch[1]);
+              globalThis.__HUBCLOUD_TOKEN = freshToken;
+              const freshGamerUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(freshToken)}`;
+              const r2Res = await fetch(freshGamerUrl, {
+                headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+              });
+              if (r2Res.ok) {
+                html1 = await r2Res.text();
+                referer1 = freshGamerUrl;
+              }
+            }
+          }
+        } catch (_) {}
       }
     }
 
     if (!html1) {
-      if (!hubUrl.includes('hubcloud') && !hubUrl.includes('hubdrive') && !hubUrl.includes('gamerxyt')) {
-        return null;
-      }
-      const res1 = await fetch(hubUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' }
-      });
-      if (!res1.ok) return null;
-      html1 = await res1.text();
+      return null;
     }
 
     // If html1 already contains the direct R2 / GCS stream link, return it immediately
@@ -311,6 +325,11 @@ async function resolveHubCloud(buttonUrl, pageReferer = '') {
     const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
 
     if (gamerUrl) {
+      const newTokMatch = gamerUrl.match(/[?&]token=([^&"']+)/);
+      if (newTokMatch && newTokMatch[1]) {
+        globalThis.__HUBCLOUD_TOKEN = decodeURIComponent(newTokMatch[1]);
+      }
+
       const res2 = await fetch(gamerUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
       });
@@ -413,30 +432,32 @@ async function query4KHDHubDirectStreams(title, isTv, season, episode) {
       const info = parseSourceInfo(fullHeaderText, 'k4khdhub-direct', linkUrl);
 
       itemsToResolve.push({ linkUrl, rawTitle: fullHeaderText, info });
-      if (itemsToResolve.length >= 3) break;
+      if (itemsToResolve.length >= 10) break;
     }
 
     const resolveResults = await Promise.allSettled(
-      itemsToResolve.map(item => resolveHubCloud(item.linkUrl, matchUrl))
+      itemsToResolve.map((item, i) => i < 4 ? resolveHubCloud(item.linkUrl, matchUrl) : Promise.resolve(null))
     );
 
     resolveResults.forEach((r, i) => {
-      if (r.status === 'fulfilled' && r.value) {
-        const item = itemsToResolve[i];
-        directSources.push({
-          id: `4khdhub-direct-${idx++}`,
-          url: r.value,
-          downloadUrl: item.linkUrl,
-          quality: item.info.quality === '4K' ? '4K (2160p)' : (item.info.height > 0 ? (item.info.height >= 2160 ? '4K (2160p)' : `${item.info.height}p`) : item.info.quality),
-          height: item.info.height,
-          size: item.info.size,
-          format: item.info.format,
-          language: item.info.language || 'Hindi',
-          scraperName: '4KHDHub',
-          rawLabel: item.rawTitle,
-          isHls: false
-        });
-      }
+      const item = itemsToResolve[i];
+      const streamUrl = (r.status === 'fulfilled' && r.value)
+        ? r.value
+        : `/api/stream-proxy?url=${encodeURIComponent(item.linkUrl)}&ref=${encodeURIComponent(matchUrl)}`;
+      const cleanRaw = (item.rawTitle || '').replace(/\b(?:4khdhub|hdhub4u|hubcloud|hubdrive|nxsha)(?:\.[a-z]+)?\b/gi, '').replace(/\s+/g, ' ').trim();
+      directSources.push({
+        id: `spytube-direct-${idx++}`,
+        url: streamUrl,
+        downloadUrl: `/api/stream-proxy?url=${encodeURIComponent(item.linkUrl)}&dl=1`,
+        quality: item.info.quality === '4K' ? '4K (2160p)' : (item.info.height > 0 ? (item.info.height >= 2160 ? '4K (2160p)' : `${item.info.height}p`) : item.info.quality),
+        height: item.info.height,
+        size: item.info.size,
+        format: item.info.format,
+        language: item.info.language || 'Hindi',
+        scraperName: 'SPYTube Direct',
+        rawLabel: cleanRaw,
+        isHls: false
+      });
     });
 
     return directSources;
@@ -537,18 +558,14 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
     const subtitles = [];
 
     if (Array.isArray(data.sources)) {
-      let hubCloudCount = 0;
       const candidateList = data.sources.filter(src => {
         if (!src || !src.url || src.isEmbed) return false;
         const u = (src.org_uri && !src.org_uri.includes('workers.dev')) ? src.org_uri : src.url;
         if (u.includes('hubdrive')) return false;
-        if (u.includes('hubcloud')) {
-          if (hubCloudCount >= 4) return false;
-          hubCloudCount++;
-        }
         return true;
       });
 
+      let hubCloudResolvedSoFar = 0;
       const processed = await Promise.all(
         candidateList.map(async (src, i) => {
           if (!src.url || src.isEmbed) return null;
@@ -566,14 +583,18 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
 
           const origUrl = playableUrl;
 
-          if (playableUrl.includes('hubcloud') || playableUrl.includes('hubdrive')) {
-            const resolved = await resolveHubCloud(playableUrl);
+          if (playableUrl.includes('hubcloud')) {
+            const shouldEagerResolve = hubCloudResolvedSoFar < 4;
+            hubCloudResolvedSoFar++;
+            const resolved = shouldEagerResolve ? await resolveHubCloud(playableUrl) : null;
             if (resolved) {
               playableUrl = resolved;
             } else {
-              // Unresolved HTML drive landing page - cannot be played in <video>! Skip for player sources
-              return null;
+              // Wrap in /api/stream-proxy so it resolves on-the-fly when selected in Quality Picker
+              playableUrl = `/api/stream-proxy?url=${encodeURIComponent(origUrl)}&ref=https%3A%2F%2F4khdhub.one%2F`;
             }
+          } else if (playableUrl.includes('hubdrive')) {
+            return null;
           }
 
           // Also check if raw URL is an HTML landing/embed page
@@ -587,19 +608,23 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl) {
           }
 
           const raw = [src.quality, src.title, src.language, src.label].filter(Boolean).join(' ');
+          const cleanRaw = raw.replace(/\b(?:4khdhub|hdhub4u|hubcloud|hubdrive|nxsha|castle|awsind|purstream|rive|streamflix|filmyfly|bdxs|stvv|watchout|showbox)(?:\.[a-z]+)?\b/gi, '').replace(/\s+\|\s+/g, ' ').replace(/\s+/g, ' ').trim();
           const info = parseSourceInfo(raw, scraper, playableUrl);
+          const safeDownloadUrl = (origUrl.includes('hubcloud') || origUrl.includes('greenmotors') || origUrl.includes('/drive/'))
+            ? `/api/stream-proxy?url=${encodeURIComponent(origUrl)}&dl=1`
+            : playableUrl;
 
           return {
-            id: `${scraper}-${i}`,
+            id: `spytube-src-${i}`,
             url: playableUrl,
-            downloadUrl: origUrl,
+            downloadUrl: safeDownloadUrl,
             quality: info.quality,
             height: info.height,
             size: info.size,
             format: info.format,
             language: info.language,
             scraperName: info.scraperName,
-            rawLabel: raw,
+            rawLabel: cleanRaw,
             isHls: playableUrl.includes('.m3u8') || playableUrl.toLowerCase().includes('hls')
           };
         })
@@ -674,13 +699,13 @@ export async function onRequest(context) {
     allSources.push(...direct4kResults);
   }
 
-  // Deduplicate sources by canonical key (merging duplicate 4KHDHub presigned URLs)
+  // Deduplicate sources by canonical key
   const uniqueSources = [];
   const seenKeys = new Set();
   for (const s of allSources) {
     let key = s.url;
-    if (s.scraperName && s.scraperName.includes('4KHDHub') && s.size && /\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/i.test(s.size)) {
-      key = `4khdhub:${s.height}:${s.size}:${s.language}`;
+    if (s.scraperName && s.scraperName.includes('Direct') && s.size && /\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/i.test(s.size)) {
+      key = `spytube-direct:${s.height}:${s.size}:${s.language}`;
     } else if (s.url.startsWith('/api/stream-proxy')) {
       try {
         const inner = new URL('https://spytube.in' + s.url).searchParams.get('url') || s.url;
@@ -753,7 +778,7 @@ export async function onRequest(context) {
 
   return new Response(JSON.stringify({
     success: candidateSources.length > 0,
-    embedUrl,
+    server: 'SPYTube',
     primarySource: candidateSources[0] || null,
     sources: candidateSources,
     subtitles: uniqueSubs
