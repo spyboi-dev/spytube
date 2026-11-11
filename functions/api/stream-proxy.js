@@ -1,7 +1,7 @@
 /**
  * SPYTube — Stream & Media Range Proxy
  * Forwards high-bitrate video streams & downloads with proper Referer, Range headers, and CORS.
- * Also supports on-the-fly HubCloud / GreenMotors resolution to direct R2 / GCS streams.
+ * Also supports on-the-fly HubCloud / GreenMotors / HubCdn resolution to direct R2 / GCS streams.
  */
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -29,12 +29,36 @@ function decodeGreenMotorsToken(token) {
   }
 }
 
+async function resolveHubCdn(inputUrl) {
+  try {
+    const res = await fetch(inputUrl, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const rMatch = html.match(/[?&]r=([A-Za-z0-9+/=_-]+)/);
+    if (rMatch && rMatch[1]) {
+      const decoded = Buffer.from(rMatch[1], 'base64').toString('utf8');
+      const linkMatch = decoded.match(/[?&]link=([^&"'\s]+)/);
+      if (linkMatch && linkMatch[1]) {
+        return decodeURIComponent(linkMatch[1]);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function extractRawDirectUrlFromHtml(finalHtml) {
   if (!finalHtml) return null;
   const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/i);
   if (r2Match) return r2Match[1].replace(/&amp;/g, '&');
   const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/i);
   if (gcsMatch) return gcsMatch[1].replace(/&amp;/g, '&');
+  const guserMatch = finalHtml.match(/href=["'](https:\/\/video-downloads\.googleusercontent\.com\/[^"']+)["']/i);
+  if (guserMatch) return guserMatch[1].replace(/&amp;/g, '&');
   const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/i);
   if (workersMatch) return workersMatch[1].replace(/&amp;/g, '&');
   const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/i);
@@ -42,16 +66,20 @@ function extractRawDirectUrlFromHtml(finalHtml) {
   const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/i);
   if (ffMatch) return ffMatch[1].replace(/&amp;/g, '&');
   const pixelMatch = finalHtml.match(/href=["'](https:\/\/pixeldrain\.[^/]+\/u\/([a-zA-Z0-9_-]+))["']/i);
-  if (pixelMatch) return `https://pixeldrain.dev/api/file/${pixelMatch[2]}`;
+  if (pixelMatch && pixelMatch[2] !== 'negn6f') return `https://pixeldrain.dev/api/file/${pixelMatch[2]}`;
   return null;
 }
 
 async function resolveHubCloudRaw(inputUrl) {
   try {
     let hubUrl = inputUrl;
+    if (hubUrl.includes('hubcdn.')) {
+      return await resolveHubCdn(hubUrl);
+    }
     if (hubUrl.includes('greenmotors')) {
       const gmRes = await fetch(hubUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://4khdhub.one/' }
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://4khdhub.one/' },
+        signal: AbortSignal.timeout(5000)
       });
       if (gmRes.ok) {
         const gmHtml = await gmRes.text();
@@ -67,51 +95,44 @@ async function resolveHubCloudRaw(inputUrl) {
     if (!driveIdMatch) return null;
     const driveId = driveIdMatch[1];
 
-    // Pick a seed token whose embedded driveId differs so gamerxyt.com always mints a fresh token
-    const candidateTokens = [];
-    if (globalThis.__HUBCLOUD_TOKEN) candidateTokens.push(globalThis.__HUBCLOUD_TOKEN);
-    if (driveId === '333vvi1lsikjorv') {
-      candidateTokens.push(SEED_TOKEN_2, SEED_TOKEN_1);
-    } else {
-      candidateTokens.push(SEED_TOKEN_1, SEED_TOKEN_2);
-    }
-
     let html1 = '';
-    for (const tok of candidateTokens) {
-      const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(tok)}`;
-      const seedRes = await fetch(seedUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+    // Try direct fetch first (works on non-blocked edges)
+    try {
+      const directRes = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://4khdhub.one/' },
+        signal: AbortSignal.timeout(3500)
       });
-      if (seedRes.ok) {
-        const text = await seedRes.text();
-        if (text && text.length > 50) {
+      if (directRes.ok) {
+        const text = await directRes.text();
+        if (text && text.includes('gamerxyt.com')) {
           html1 = text;
-          break;
         }
       }
-    }
+    } catch (_) {}
 
-    // Fallback if seed tokens expired after long idle period: fetch fresh token via allorigins relay
     if (!html1) {
-      try {
-        const relayUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(`https://hubcloud.ist/drive/${driveId}`)}`;
-        const relayRes = await fetch(relayUrl, { headers: { 'User-Agent': USER_AGENT } });
-        if (relayRes.ok) {
-          const relayText = await relayRes.text();
-          const tokMatch = relayText.match(/token=([a-zA-Z0-9+/=%_-]+)/);
-          if (tokMatch && tokMatch[1]) {
-            const freshToken = decodeURIComponent(tokMatch[1]);
-            globalThis.__HUBCLOUD_TOKEN = freshToken;
-            const freshGamerUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(freshToken)}`;
-            const r2Res = await fetch(freshGamerUrl, {
-              headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
-            });
-            if (r2Res.ok) {
-              html1 = await r2Res.text();
-            }
+      const candidateTokens = [];
+      if (globalThis.__HUBCLOUD_TOKEN) candidateTokens.push(globalThis.__HUBCLOUD_TOKEN);
+      if (driveId === '333vvi1lsikjorv') {
+        candidateTokens.push(SEED_TOKEN_2, SEED_TOKEN_1);
+      } else {
+        candidateTokens.push(SEED_TOKEN_1, SEED_TOKEN_2);
+      }
+
+      for (const tok of candidateTokens) {
+        const seedUrl = `https://gamerxyt.com/hubcloud.php?host=hubcloud&id=${encodeURIComponent(driveId)}&token=${encodeURIComponent(tok)}`;
+        const seedRes = await fetch(seedUrl, {
+          headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' },
+          signal: AbortSignal.timeout(4000)
+        });
+        if (seedRes.ok) {
+          const text = await seedRes.text();
+          if (text && text.length > 50) {
+            html1 = text;
+            break;
           }
         }
-      } catch (_) {}
+      }
     }
 
     if (!html1) return null;
@@ -124,14 +145,14 @@ async function resolveHubCloudRaw(inputUrl) {
     const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
     if (!gamerUrl) return null;
 
-    // Cache the newly minted token from gamerxyt.com so future calls stay perpetually fresh
     const newTokMatch = gamerUrl.match(/[?&]token=([^&"']+)/);
     if (newTokMatch && newTokMatch[1]) {
       globalThis.__HUBCLOUD_TOKEN = decodeURIComponent(newTokMatch[1]);
     }
 
     const res2 = await fetch(gamerUrl, {
-      headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' }
+      headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://hubcloud.ist/' },
+      signal: AbortSignal.timeout(5000)
     });
     if (!res2.ok) return null;
     const html2 = await res2.text();
@@ -166,10 +187,11 @@ export async function onRequest(context) {
     });
   }
 
-  // On-the-fly HubCloud / GreenMotors resolution if targetUrl is a drive landing page
+  // On-the-fly HubCloud / GreenMotors / HubCdn resolution if targetUrl is a landing page
   if (
     targetUrl.includes('/drive/') ||
     targetUrl.includes('greenmotors') ||
+    targetUrl.includes('hubcdn.') ||
     (targetUrl.includes('hubcloud') && !targetUrl.includes('gpdl.hubcloud') && !targetUrl.includes('cloudflarestorage'))
   ) {
     const resolvedDirect = await resolveHubCloudRaw(targetUrl);
@@ -182,7 +204,7 @@ export async function onRequest(context) {
       }
       if (
         url.searchParams.get('dl') ||
-        /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com/i.test(resolvedDirect)
+        /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(resolvedDirect)
       ) {
         return Response.redirect(resolvedDirect, 302);
       }
@@ -204,8 +226,8 @@ export async function onRequest(context) {
     });
   }
 
-  // Direct 302 redirect to Cloudflare R2 / Google Cloud Storage signed URLs so <video> Range seeks run at native edge speed
-  if (/cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com/i.test(targetUrl)) {
+  // Direct 302 redirect to Cloudflare R2 / Google Cloud Storage / Google Video Downloads signed URLs so <video> Range seeks run at native edge speed
+  if (/cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl)) {
     return Response.redirect(targetUrl, 302);
   }
 
