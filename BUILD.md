@@ -59,7 +59,7 @@ const VERSION_CONFIG = {
 };
 ```
 
-### 4. `SPYTube_Web/functions/api/download.js` — APK redirect
+### 4. `SPYTube_Web/functions/api/download.js` — Same-origin APK delivery
 
 ```js
 const APK_VERSION = "1.7";    // ← same as versionName
@@ -190,4 +190,4 @@ The `build.gradle` reads these automatically and signs builds (`release` and `de
 | 1.4 | 5 | — |
 | 1.5 | 6 | — |
 | 1.6 | 7 | Added download notifications |
-| 1.7 | 8 | Firebase + spytube.in fallback update check, 4KHDHub only |
+| 1.7 | 8 | Apple iOS 26 Liquid Glass nav bar, APK v3 signing, same-origin spytube.in download |
