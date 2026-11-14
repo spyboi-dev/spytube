@@ -9,13 +9,15 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -25,26 +27,29 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.spytube.app.models.CinefyCache
 import com.spytube.app.models.GlobalNavState
 import com.spytube.app.models.MediaItem
 import com.spytube.app.models.UpdateManager
 import com.spytube.app.models.WatchHistoryManager
-import com.spytube.app.ui.components.ActivePlaybackSession
-import com.spytube.app.ui.components.ExpandablePlayerSheet
 import com.spytube.app.ui.components.GlassBottomNavigation
+import com.spytube.app.ui.components.GlassMaterial
+import com.spytube.app.ui.components.LocalBackdropTargetView
 import com.spytube.app.ui.components.LocalGyroAngle
 import com.spytube.app.ui.components.NavItem
 import com.spytube.app.ui.components.WelcomeDialogOverlay
+import com.spytube.app.ui.components.buildLiquidGlassOverlayHost
 import com.spytube.app.ui.components.rememberGyroAngle
+import com.spytube.app.ui.components.safeGlass
 import com.spytube.app.ui.components.safeLayerBackdrop
 import com.spytube.app.ui.screens.*
 import com.spytube.app.ui.theme.LocalSpyTubeColors
@@ -52,6 +57,7 @@ import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.SpyTubeTheme
+import com.spytube.app.ui.theme.SystemUiHelper
 import com.spytube.app.ui.theme.White
 
 class MainActivity : ComponentActivity() {
@@ -61,6 +67,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        SystemUiHelper.hideStatusBar(window)
         // Optimized PRDownloader config for faster downloads
         val config = com.downloader.PRDownloaderConfig.newBuilder()
             .setReadTimeout(60_000)
@@ -70,15 +77,28 @@ class MainActivity : ComponentActivity() {
         com.downloader.PRDownloader.initialize(applicationContext, config)
         enable120fps()
 
-        setContent {
+        val isModalOverlayVisible = mutableStateOf(false)
+        val sharedGyroAngle = mutableFloatStateOf(0f)
+
+        val contentComposeView = ComposeView(this).apply {
+            consumeWindowInsets = false
+        }
+        contentComposeView.setContent {
             val gyroAngle = rememberGyroAngle()
+            SideEffect { sharedGyroAngle.floatValue = gyroAngle }
             CompositionLocalProvider(LocalGyroAngle provides gyroAngle) {
                 SpyTubeTheme {
                     var updateInfo by remember { mutableStateOf<UpdateManager.UpdateInfo?>(null) }
                     var showUpdateDialog by remember { mutableStateOf(false) }
                     var isDownloading by remember { mutableStateOf(false) }
+                    var isWelcomeVisible by remember { mutableStateOf(false) }
                     val sharedBackdrop = rememberLayerBackdrop()
                     val context = LocalContext.current
+
+                    LaunchedEffect(isWelcomeVisible, showUpdateDialog, updateInfo) {
+                        isModalOverlayVisible.value =
+                            isWelcomeVisible || (showUpdateDialog && updateInfo != null)
+                    }
 
                     // Check for updates on launch
                     LaunchedEffect(Unit) {
@@ -93,6 +113,8 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AppNavHost(
                             backdrop = sharedBackdrop,
+                            showFloatingNav = false,
+                            onWelcomeVisibilityChange = { isWelcomeVisible = it },
                             onMediaClick = { mediaItem ->
                                 val intent = Intent(this@MainActivity, DetailActivity::class.java)
                                 intent.putExtra("media", mediaItem)
@@ -106,9 +128,10 @@ class MainActivity : ComponentActivity() {
                             }
                         )
 
-                        // Update Dialog
+                        // Update Dialog (Real Liquid Glass Overlay)
                         if (showUpdateDialog && updateInfo != null) {
                             UpdateDialog(
+                                backdrop = sharedBackdrop,
                                 info = updateInfo!!,
                                 isDownloading = isDownloading,
                                 onUpgradeNow = {
@@ -132,6 +155,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        val navOverlayComposeView = ComposeView(this).apply {
+            consumeWindowInsets = false
+            clipChildren = false
+            clipToPadding = false
+            setContent {
+                val currentTab by GlobalNavState.currentTab.collectAsState()
+                val hideForModal = isModalOverlayVisible.value
+                val navBackdrop = rememberLayerBackdrop()
+                if (!hideForModal) {
+                    CompositionLocalProvider(
+                        LocalGyroAngle provides sharedGyroAngle.floatValue,
+                        LocalBackdropTargetView provides contentComposeView
+                    ) {
+                        SpyTubeTheme {
+                            SpyTubeFloatingBottomNav(
+                                backdrop = navBackdrop,
+                                currentTab = currentTab,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        setContentView(
+            buildLiquidGlassOverlayHost(
+                context = this,
+                backdropTargetView = contentComposeView,
+                navOverlayView = navOverlayComposeView
+            )
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -160,11 +216,19 @@ class MainActivity : ComponentActivity() {
             // Silently fail on unsupported devices
         }
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            SystemUiHelper.hideStatusBar(window)
+        }
+    }
 }
 
 
 @Composable
 fun UpdateDialog(
+    backdrop: Backdrop,
     info: UpdateManager.UpdateInfo,
     isDownloading: Boolean,
     onUpgradeNow: () -> Unit,
@@ -174,19 +238,41 @@ fun UpdateDialog(
     val isForce = info.state == UpdateManager.UpdateState.FORCE_UPDATE
     val colors = LocalSpyTubeColors.current
 
-    Dialog(
-        onDismissRequest = { if (!isForce) onDismiss() },
-        properties = DialogProperties(
-            dismissOnBackPress = !isForce,
-            dismissOnClickOutside = !isForce
-        )
+    BackHandler(enabled = !isForce) {
+        onDismiss()
+    }
+
+    // Liquid Glass Modal Scrim with optics
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(150f)
+            .background(Color.Black.copy(alpha = 0.38f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (!isForce) onDismiss() }
+            )
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .align(Alignment.Center)
+                .fillMaxWidth(0.88f)
+                .safeGlass(
+                    backdrop = backdrop,
+                    shape = SpyTubeRadius.xl,
+                    material = GlassMaterial.Sheet
+                )
                 .clip(SpyTubeRadius.xl)
-                .background(colors.cardBg)
-                .border(width = 1.dp, color = colors.cardBorder, shape = SpyTubeRadius.xl)
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.22f),
+                    shape = SpyTubeRadius.xl
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
                 .padding(SpyTubeSpacing.xl)
         ) {
             Column(
@@ -195,17 +281,17 @@ fun UpdateDialog(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(68.dp)
                         .clip(SpyTubeRadius.lg)
-                        .background(colors.accentRed.copy(alpha = 0.16f))
-                        .border(0.5.dp, colors.accentRed.copy(alpha = 0.4f), SpyTubeRadius.lg),
+                        .background(colors.accentRed.copy(alpha = 0.20f))
+                        .border(1.dp, colors.accentRed.copy(alpha = 0.50f), SpyTubeRadius.lg),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isForce) Icons.Rounded.Warning else Icons.Rounded.SystemUpdate,
                         contentDescription = null,
                         tint = colors.accentRed,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 }
 
@@ -213,24 +299,28 @@ fun UpdateDialog(
 
                 Text(
                     text = if (isForce) "Update Required" else "Update Available",
-                    color = colors.textPrimary,
+                    color = Color.White,
                     style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
 
                 Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
 
+                // Bright, luminous glass version pill (crisp and readable)
                 Box(
                     modifier = Modifier
-                        .clip(SpyTubeRadius.md)
-                        .background(colors.accentRed.copy(alpha = 0.16f))
-                        .padding(horizontal = SpyTubeSpacing.md, vertical = SpyTubeSpacing.xs)
+                        .clip(SpyTubeRadius.pill)
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), SpyTubeRadius.pill)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "v${info.latestVersionName}",
-                        color = colors.accentRed,
+                        color = Color.White,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
                     )
                 }
 
@@ -242,9 +332,11 @@ fun UpdateDialog(
                             "This version is no longer supported. Please update to continue using SPYTube."
                         }
                     } else {
-                        "A new version of SPYTube is available with improvements and bug fixes."
+                        info.forceMessage.ifEmpty {
+                            "A new version of SPYTube is available with improvements and bug fixes."
+                        }
                     },
-                    color = colors.textSecondary,
+                    color = Color.White.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center
                 )
@@ -290,7 +382,7 @@ fun UpdateDialog(
                         .fillMaxWidth()
                         .height(SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.pill,
-                    border = BorderStroke(1.dp, colors.cardBorder),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = colors.textPrimary
                     )
@@ -327,13 +419,19 @@ fun UpdateDialog(
 fun AppNavHost(
     backdrop: LayerBackdrop,
     onMediaClick: (MediaItem) -> Unit,
-    onPlayClick: (MediaItem) -> Unit
+    onPlayClick: (MediaItem) -> Unit,
+    showFloatingNav: Boolean = true,
+    onWelcomeVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val currentTab by GlobalNavState.currentTab.collectAsState()
     val context = LocalContext.current
     val colors = LocalSpyTubeColors.current
     val prefs = remember { context.getSharedPreferences("SPYTubePrefs", Context.MODE_PRIVATE) }
     var showWelcome by remember { mutableStateOf(prefs.getBoolean("is_first_launch_v1_3", true)) }
+
+    LaunchedEffect(showWelcome) {
+        onWelcomeVisibilityChange(showWelcome)
+    }
 
     // Intuitive back-stack exit: non-Home tabs pop to Home before exiting app
     BackHandler(enabled = currentTab != 0) {
@@ -373,31 +471,13 @@ fun AppNavHost(
             }
         }
 
-        GlassBottomNavigation(
-            backdrop = backdrop,
-            mainItems = listOf(
-                NavItem("Home", if (currentTab == 0) Icons.Rounded.Home else Icons.Outlined.Home, currentTab == 0) {
-                    if (currentTab == 0) {
-                        GlobalNavState.homeRetapTrigger.value += 1
-                    } else {
-                        GlobalNavState.currentTab.value = 0
-                    }
-                },
-                NavItem("Movies", if (currentTab == 1) Icons.Rounded.Movie else Icons.Outlined.Movie, currentTab == 1) {
-                    GlobalNavState.currentTab.value = 1
-                },
-                NavItem("Live TV", if (currentTab == 2) Icons.Rounded.LiveTv else Icons.Outlined.LiveTv, currentTab == 2) {
-                    GlobalNavState.currentTab.value = 2
-                },
-                NavItem("Offline", if (currentTab == 3) Icons.Rounded.Download else Icons.Outlined.Download, currentTab == 3) {
-                    GlobalNavState.currentTab.value = 3
-                }
-            ),
-            searchItem = NavItem("Search", if (currentTab == 4) Icons.Rounded.Search else Icons.Outlined.Search, currentTab == 4) {
-                GlobalNavState.currentTab.value = 4
-            },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
+        if (showFloatingNav) {
+            SpyTubeFloatingBottomNav(
+                backdrop = backdrop,
+                currentTab = currentTab,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
 
         if (showWelcome) {
             WelcomeDialogOverlay(
@@ -409,4 +489,37 @@ fun AppNavHost(
             )
         }
     }
+}
+
+@Composable
+fun SpyTubeFloatingBottomNav(
+    backdrop: LayerBackdrop,
+    currentTab: Int,
+    modifier: Modifier = Modifier
+) {
+    GlassBottomNavigation(
+        backdrop = backdrop,
+        mainItems = listOf(
+            NavItem("Home", if (currentTab == 0) Icons.Rounded.Home else Icons.Outlined.Home, currentTab == 0) {
+                if (currentTab == 0) {
+                    GlobalNavState.homeRetapTrigger.value += 1
+                } else {
+                    GlobalNavState.currentTab.value = 0
+                }
+            },
+            NavItem("Movies", if (currentTab == 1) Icons.Rounded.Movie else Icons.Outlined.Movie, currentTab == 1) {
+                GlobalNavState.currentTab.value = 1
+            },
+            NavItem("Live TV", if (currentTab == 2) Icons.Rounded.LiveTv else Icons.Outlined.LiveTv, currentTab == 2) {
+                GlobalNavState.currentTab.value = 2
+            },
+            NavItem("Offline", if (currentTab == 3) Icons.Rounded.Download else Icons.Outlined.Download, currentTab == 3) {
+                GlobalNavState.currentTab.value = 3
+            }
+        ),
+        searchItem = NavItem("Search", if (currentTab == 4) Icons.Rounded.Search else Icons.Outlined.Search, currentTab == 4) {
+            GlobalNavState.currentTab.value = 4
+        },
+        modifier = modifier
+    )
 }

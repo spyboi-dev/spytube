@@ -37,6 +37,7 @@ import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.pressableScale
+import com.spytube.app.ui.theme.safeTopBarPadding
 
 @Composable
 fun MyListScreen(
@@ -54,7 +55,7 @@ fun MyListScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .safeTopBarPadding()
         ) {
             Text(
                 text = "My List",

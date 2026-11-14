@@ -1,6 +1,5 @@
 # Built application files
 *.apk
-!SPYTube.apk
 *.aar
 *.ap_
 *.aab
@@ -66,8 +65,48 @@ captures/
 # Google Services (e.g. APIs key)
 google-services.json
 
-# Current Project Specific
-.agent/
-.gemini/
-SPYTube_Public/
-temp_spy_repo/
+# Current Project Specific (anchored to repo root so nested spytube/ packages are never ignored)
+/.agent/
+/.gemini/
+/.kotlin/
+/.vscode/
+/.idea/
+/SPYTube_Public/
+/temp_spy_repo/
+/backups/
+/SPYTube/
+/SPYTube_TV/
+/SPYTube_iOS/
+/SPYTube_Web/
+
+# Dependencies, build artifacts & caches (do not commit)
+node_modules/
+/.wrangler/
+/graphify-out/
+__pycache__/
+*.pyc
+*.pyo
+
+# AI IDE tool folders & local scratch/binary/log artifacts
+/.claude/
+/.codebuddy/
+/.codex/
+/.continue/
+/.cursor/
+/.github/
+/.kiro/
+/.opencode/
+/.qoder/
+/.roo/
+/.trae/
+/.windsurf/
+*.ipa
+*.mkv
+*.bundle
+*.log
+logcat_dump*.txt
+homelander_script.js
+IMG_*.png
+IMG_*.jpg
+IMG_*.jpeg
+/release.json

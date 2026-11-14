@@ -39,6 +39,7 @@ import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.SpyTubeTheme
+import com.spytube.app.ui.theme.SystemUiHelper
 import com.spytube.app.ui.theme.tabularNums
 
 class SeeAllActivity : ComponentActivity() {
@@ -48,6 +49,7 @@ class SeeAllActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        SystemUiHelper.hideStatusBar(window)
 
         val title = intent.getStringExtra("title") ?: "All Items"
         @Suppress("DEPRECATION", "UNCHECKED_CAST")
@@ -70,6 +72,13 @@ class SeeAllActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            SystemUiHelper.hideStatusBar(window)
         }
     }
 }
@@ -113,6 +122,7 @@ fun SeeAllScreen(
                         )
                     }
                 },
+                windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     titleContentColor = colors.textPrimary

@@ -1,26 +1,23 @@
+// ──────────────────────────────────────────────────────────
+// /api/download — SPYTube APK Download Redirect
+// ──────────────────────────────────────────────────────────
+// Redirects to the latest signed APK. Update APK_VERSION
+// on every release so the redirect always points to the
+// newest package.
+//
+// ⚠️  Keep APK_VERSION in sync with version.js & build.gradle
+//     See BUILD.md for the full checklist.
+// ──────────────────────────────────────────────────────────
+
+const APK_VERSION = "1.7";
+const APK_DOWNLOAD_URL = `https://gitlab.com/api/v4/projects/88340155/packages/generic/spytube/${APK_VERSION}/SPYTube.apk`;
+
 export async function onRequest(context) {
     const { env } = context;
     const db = env?.DB;
+    const tagName = `v${APK_VERSION}`;
 
-    let tagName = "v1.7";
-    let directDownloadUrl = "https://gitlab.com/api/v4/projects/88340155/packages/generic/spytube/1.7/SPYTube.apk";
-
-    try {
-        const response = await fetch("https://gitlab.com/api/v4/projects/88340155/releases", {
-            headers: { "User-Agent": "SPYTube-Landing-Page" },
-            signal: AbortSignal.timeout(3500)
-        });
-        if (response.ok) {
-            const data = await response.json();
-            if (Array.isArray(data) && data.length > 0) {
-                tagName = data[0].tag_name || "v1.7";
-                const cleanVer = tagName.replace(/^v/i, "");
-                directDownloadUrl = `https://gitlab.com/api/v4/projects/88340155/packages/generic/spytube/${cleanVer}/SPYTube.apk`;
-            }
-        }
-    } catch (_) {}
-
-    // Async Stats Logging (Does not block the user download)
+    // Async stats logging (does not block the download)
     context.waitUntil(
         (async () => {
             if (db) {
@@ -37,6 +34,6 @@ export async function onRequest(context) {
         })()
     );
 
-    // Immediate Redirect ensures Android compatibility
-    return Response.redirect(directDownloadUrl, 302);
+    // Immediate redirect to APK
+    return Response.redirect(APK_DOWNLOAD_URL, 302);
 }

@@ -16,6 +16,7 @@ import com.spytube.app.models.MediaItem
 import com.spytube.app.models.TmdbResponse
 import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.safeTopBarPadding
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
@@ -79,7 +80,7 @@ fun MoviesScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .safeTopBarPadding(),
             contentPadding = PaddingValues(top = 0.dp, bottom = 112.dp)
         ) {
             item {

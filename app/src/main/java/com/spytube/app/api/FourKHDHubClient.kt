@@ -16,20 +16,22 @@ object FourKHDHubClient {
 
     var lastError: String = ""
 
-    private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.5")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+    private val okHttp: OkHttpClient by lazy {
+        DohTunnel.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+    }
 
     suspend fun fetchLinks(
         searchTitle: String,
@@ -41,23 +43,64 @@ object FourKHDHubClient {
         lastError = ""
         val links = mutableListOf<HiCineDownloadLink>()
         try {
+            if (tmdbId.isNotBlank()) {
+                val directLinks = NxShaExtractor.fetchDirectDownloadLinks(tmdbId, isTv, season, episode, searchTitle)
+                if (directLinks.isNotEmpty()) {
+                    links.addAll(directLinks)
+                }
+            }
+
             val cleanTitle = searchTitle.replace(Regex("\\(\\d{4}\\)"), "")
                 .replace(Regex("[:\\-]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             val query = URLEncoder.encode(cleanTitle, "UTF-8")
-            val searchUrl = "${BASE_URL}?s=$query"
+            var searchUrl = "${BASE_URL}?s=$query"
 
             Log.d(TAG, "Searching 4KHDHub: $searchUrl (original: '$searchTitle')")
-            val searchResponse = fetchHtml(searchUrl)
-            if (searchResponse.isNullOrBlank()) {
-                lastError = "Unable to connect to download servers. Please check your internet connection."
-                return@withContext emptyList()
+            var searchResponse = fetchHtml(searchUrl)
+
+            // If empty search response or 0 results, try subtitle or main title fallback
+            var doc = if (!searchResponse.isNullOrBlank()) Jsoup.parse(searchResponse) else null
+            var results = doc?.select("a.movie-card") ?: emptyList()
+
+            if (results.isEmpty() && (searchTitle.contains(":") || searchTitle.contains("-"))) {
+                val subTitle = searchTitle.substringAfter(":").substringAfter("-").replace(Regex("\\(\\d{4}\\)"), "").trim()
+                if (subTitle.length > 2) {
+                    val subQuery = URLEncoder.encode(subTitle, "UTF-8")
+                    val subSearchUrl = "${BASE_URL}?s=$subQuery"
+                    val subResp = fetchHtml(subSearchUrl)
+                    if (!subResp.isNullOrBlank()) {
+                        val subDoc = Jsoup.parse(subResp)
+                        val subResults = subDoc.select("a.movie-card")
+                        if (subResults.isNotEmpty()) {
+                            results = subResults
+                            doc = subDoc
+                        }
+                    }
+                }
+                if (results.isEmpty()) {
+                    val mainTitle = searchTitle.substringBefore(":").substringBefore("-").replace(Regex("\\(\\d{4}\\)"), "").trim()
+                    if (mainTitle.length > 2) {
+                        val mainQuery = URLEncoder.encode(mainTitle, "UTF-8")
+                        val mainSearchUrl = "${BASE_URL}?s=$mainQuery"
+                        val mainResp = fetchHtml(mainSearchUrl)
+                        if (!mainResp.isNullOrBlank()) {
+                            val mainDoc = Jsoup.parse(mainResp)
+                            val mainResults = mainDoc.select("a.movie-card")
+                            if (mainResults.isNotEmpty()) {
+                                results = mainResults
+                                doc = mainDoc
+                            }
+                        }
+                    }
+                }
             }
 
-            val doc = Jsoup.parse(searchResponse)
-            val results = doc.select("a.movie-card")
             if (results.isEmpty()) {
+                if (links.isNotEmpty()) {
+                    return@withContext links.sortedWith(compareByDescending { parseQualityRank(it.quality) })
+                }
                 lastError = "'$searchTitle' is currently not available for download."
                 return@withContext emptyList()
             }
@@ -103,16 +146,27 @@ object FourKHDHubClient {
                 }
             }
 
-            // 3. Fallback: match title regardless of TV/Movie tag
+            // 3. Fallback: match by word overlap score
             if (matchUrl == null) {
+                val searchWords = normSearch.split(Regex("[^a-z0-9]+")).filter { it.length > 1 }
+                var bestCard: org.jsoup.nodes.Element? = null
+                var maxScore = 0
                 for (result in results) {
                     val titleElem = result.selectFirst(".movie-card-title")
-                    val title = titleElem?.text() ?: ""
-                    val normTitle = normalize(title)
-                    if (normTitle == normSearch || normTitle.contains(normSearch) || normSearch.contains(normTitle)) {
-                        matchUrl = result.attr("href")
-                        break
+                    val normTitle = normalize(titleElem?.text() ?: "")
+                    val isResultTv = isCardTv(result)
+                    val cardWords = normTitle.split(Regex("[^a-z0-9]+")).filter { it.length > 1 }
+                    var score = searchWords.count { sw -> cardWords.any { cw -> cw == sw || cw.contains(sw) || sw.contains(cw) } }
+                    if (isTv == isResultTv) score += 2
+                    val formats = result.select(".movie-card-format").map { it.text().lowercase() }
+                    if (formats.any { it.contains("2160") || it.contains("4k") }) score += 1
+                    if (score > maxScore) {
+                        maxScore = score
+                        bestCard = result
                     }
+                }
+                if (bestCard != null && maxScore > 0) {
+                    matchUrl = bestCard.attr("href")
                 }
             }
 
@@ -122,6 +176,9 @@ object FourKHDHubClient {
             }
 
             if (matchUrl == null) {
+                if (links.isNotEmpty()) {
+                    return@withContext links.sortedWith(compareByDescending { parseQualityRank(it.quality) })
+                }
                 lastError = "'$searchTitle' is currently not available for download."
                 Log.d(TAG, lastError)
                 return@withContext emptyList()
@@ -134,6 +191,7 @@ object FourKHDHubClient {
             Log.d(TAG, "Found match URL on 4KHDHub: $matchUrl")
             val movieHtml = fetchHtml(matchUrl)
             if (movieHtml.isNullOrBlank()) {
+                if (links.isNotEmpty()) return@withContext links
                 lastError = "Could not load download details."
                 return@withContext emptyList()
             }
@@ -141,6 +199,7 @@ object FourKHDHubClient {
             val movieDoc = Jsoup.parse(movieHtml)
             val downloadHeaders = movieDoc.select(".download-header")
             if (downloadHeaders.isEmpty()) {
+                if (links.isNotEmpty()) return@withContext links
                 lastError = "No download releases found for '$searchTitle'."
                 return@withContext emptyList()
             }
@@ -171,50 +230,38 @@ object FourKHDHubClient {
                     }
                 }
 
-                // Extract quality
-                val quality = when {
-                    rawTitle.contains("2160p") || rawTitle.contains("4k", ignoreCase = true) -> "4K"
-                    rawTitle.contains("1080p") -> "1080p"
-                    rawTitle.contains("720p") -> "720p"
-                    rawTitle.contains("480p") -> "480p"
-                    else -> "HD"
-                }
-
-                // Extract size
-                var size = ""
-                for (badge in header.select(".badge")) {
-                    val bText = badge.text().trim()
-                    if (bText.contains("GB", ignoreCase = true) || bText.contains("MB", ignoreCase = true)) {
-                        size = bText
-                        break
-                    }
-                }
-
-                val badges = header.select(".badge").map { it.text().trim() }
-                    .filter { !it.contains("4kHDHub", ignoreCase = true) }
-                    .joinToString(" • ")
-
-                val desc = if (badges.isNotBlank()) badges else rawTitle
-
                 val contentDiv = movieDoc.selectFirst("#content-$fileId") ?: continue
                 val buttonUrl = contentDiv.select("a[href*='greenmotors'], a[href*='hubcloud'], a[href*='hubdrive']").firstOrNull()?.attr("href")
                     ?: contentDiv.select("a").firstOrNull { it.text().contains("Download", ignoreCase = true) }?.attr("href")
 
-                if (!buttonUrl.isNullOrBlank()) {
-                    candidates.add(
-                        Candidate(
-                            fileId = fileId,
-                            rawTitle = rawTitle,
-                            quality = quality,
-                            size = size,
-                            description = desc,
-                            buttonUrl = buttonUrl
-                        )
-                    )
+                if (buttonUrl.isNullOrBlank()) continue
+
+                // Extract quality, size, format, and language matching the web app (including contentDiv details)
+                val pageContext = (movieDoc.title() + " " + (movieDoc.selectFirst("h1")?.text() ?: "")).replace(Regex("""4k[\-_]?hdhub""", RegexOption.IGNORE_CASE), "")
+                val fullHeaderText = (rawTitle + " " + header.text() + " " + contentDiv.text() + " " + pageContext).replace(Regex("""4k[\-_]?hdhub""", RegexOption.IGNORE_CASE), "")
+                if (PlaybackSourcePolicy.isUnplayablePackOrProxy(buttonUrl, fullHeaderText, isTvEpisode = isTv && episode != null)) {
+                    Log.d(TAG, "Skipping season pack/archive candidate for episode=$episode: $rawTitle")
+                    continue
                 }
+                val info = NxShaExtractor.parseDownloadInfo(fullHeaderText)
+                val quality = info.quality
+                val size = info.size
+                val desc = info.format
+
+                candidates.add(
+                    Candidate(
+                        fileId = fileId,
+                        rawTitle = rawTitle,
+                        quality = quality,
+                        size = size,
+                        description = desc,
+                        buttonUrl = buttonUrl
+                    )
+                )
             }
 
             if (candidates.isEmpty()) {
+                if (links.isNotEmpty()) return@withContext links
                 lastError = if (isTv && season != null) {
                     "Season $season of '$searchTitle' is not available for download."
                 } else {
@@ -223,30 +270,43 @@ object FourKHDHubClient {
                 return@withContext emptyList()
             }
 
-            // Pick up to 2 distinct releases per quality for fast parallel resolution
+            // Pick all distinct releases per quality without artificial limits
             val selected = candidates.groupBy { it.quality }
-                .flatMap { (_, list) -> list.take(2) }
+                .flatMap { (_, list) -> list }
 
-            // Concurrently bypass and resolve all download links
+            // Concurrently bypass and resolve direct media URLs; skip unresolved HTML/pack pages
             val deferred = selected.map { cand ->
                 async(Dispatchers.IO) {
                     val directUrl = bypassDownloadLink(cand.buttonUrl, matchUrl)
-                    if (!directUrl.isNullOrBlank()) {
-                        HiCineDownloadLink(
-                            workerUrl = directUrl,
-                            vcloudUrl = "",
-                            quality = cand.quality,
-                            size = cand.size.ifBlank { "Direct" },
-                            description = cand.description,
-                            episodeNumber = episode,
-                            source = "4KHDHub"
-                        )
-                    } else null
+                    if (directUrl.isNullOrBlank()) {
+                        Log.d(TAG, "Dropping unresolved 4KHDHub candidate (${cand.quality} ${cand.size}): ${cand.buttonUrl}")
+                        return@async null
+                    }
+                    if (PlaybackSourcePolicy.isUnplayablePackOrProxy(directUrl, cand.rawTitle, isTvEpisode = isTv && episode != null)) {
+                        return@async null
+                    }
+                    HiCineDownloadLink(
+                        workerUrl = directUrl,
+                        vcloudUrl = "",
+                        quality = cand.quality,
+                        size = cand.size.ifBlank { "Direct" },
+                        description = cand.description,
+                        episodeNumber = episode,
+                        source = "4KHDHub"
+                    )
                 }
             }
 
             val resolved = deferred.awaitAll().filterNotNull()
             links.addAll(resolved)
+
+            val uniqueLinks = links.distinctBy {
+                if (it.size.contains("GB") || it.size.contains("MB")) "${it.quality}-${it.size}" else it.workerUrl
+            }.sortedWith(compareByDescending { parseQualityRank(it.quality) })
+
+            if (uniqueLinks.isNotEmpty()) {
+                return@withContext uniqueLinks
+            }
 
             if (links.isEmpty()) {
                 lastError = "Could not resolve download links. Please try again."
@@ -257,7 +317,20 @@ object FourKHDHubClient {
             Log.e(TAG, "Error fetching from 4KHDHub", e)
         }
 
-        return@withContext links
+        return@withContext links.sortedWith(compareByDescending { parseQualityRank(it.quality) })
+    }
+
+    fun parseQualityRank(q: String): Int {
+        val qLower = q.lowercase()
+        return when {
+            qLower.contains("4k") || qLower.contains("2160") -> 2160
+            qLower.contains("1440") || qLower.contains("2k") -> 1440
+            qLower.contains("1080") -> 1080
+            qLower.contains("720") -> 720
+            qLower.contains("480") -> 480
+            qLower.contains("360") -> 360
+            else -> 0
+        }
     }
 
     private fun rot13(input: String): String {
@@ -315,7 +388,15 @@ object FourKHDHubClient {
                 return null
             }
 
-            val hubCloudHtml = fetchHtml(hubCloudUrl, referer = "https://greenmotors.cc/") ?: return null
+            var hubCloudHtml = fetchHtml(hubCloudUrl, referer = "https://greenmotors.cc/")
+            if (hubCloudHtml == null && hubCloudUrl.contains("hubcloud.pw")) {
+                for (mirror in listOf("hubcloud.ist", "hubcloud.one", "hubcloud.foo", "hubcloud.club", "hubcloud.co")) {
+                    val mirrorUrl = hubCloudUrl.replace("hubcloud.pw", mirror)
+                    hubCloudHtml = fetchHtml(mirrorUrl, referer = "https://greenmotors.cc/")
+                    if (hubCloudHtml != null) break
+                }
+            }
+            if (hubCloudHtml == null) return null
 
             val gamerxytMatch = Regex("""href=["'](https://gamerxyt\.com/hubcloud\.php\?[^"']+)["']""").find(hubCloudHtml)
             val gamerxytUrl = gamerxytMatch?.groupValues?.get(1)?.replace("&amp;", "&")

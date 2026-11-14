@@ -41,6 +41,7 @@ import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.safeTopBarPadding
 import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.launch
 
@@ -114,7 +115,7 @@ fun LiveTvScreen() {
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgGradient)
-            .statusBarsPadding()
+            .safeTopBarPadding()
     ) {
         // ── Header ─────────────────────────────────────────────────────
         Box(modifier = Modifier.fillMaxWidth()) {

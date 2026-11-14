@@ -512,7 +512,7 @@ fun ExpandablePlayerSheet(
 
                     // 48dp Server Selector Pills (Single Brand Accent #E50914)
                     Row(horizontalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)) {
-                        listOf("Cinefy", "Videasy", "VidLink").forEachIndexed { idx, name ->
+                        listOf("Server 1", "Server 2", "Server 3").forEachIndexed { idx, name ->
                             val active = selectedServer == idx
                             val pillInteraction = remember { MutableInteractionSource() }
                             Box(

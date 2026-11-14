@@ -15,9 +15,6 @@ import java.util.concurrent.TimeUnit
  * Layer 1: DNS-over-HTTPS via [DohTunnel] (multi-server fallback)
  * Layer 2: TLS 1.3 enforcement via [DohTunnel.tlsSpec]
  * Layer 3: Cloudflare Worker proxy — activated on direct connection failure
- *
- * All three API services (Cinefy, HiCine, VidVault) use this single client.
- * The Worker proxy is transparent — no user configuration needed.
  */
 object IspBypassClient {
 
@@ -37,11 +34,8 @@ object IspBypassClient {
      * Direct connections are always tried first for speed.
      */
     private val PROXIED_DOMAINS = setOf(
-        "cinefy.lol",
-        "api.hicine.info",
-        "hicine.info",
-        "vidvault.ru",
-        "vidvault.to"
+        "nxsha.space",
+        "4khdhub.one"
     )
 
     /** Interceptor that adds common anti-fingerprinting headers */

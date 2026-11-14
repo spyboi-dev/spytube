@@ -32,6 +32,7 @@ import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.frostedGlass
 import com.spytube.app.ui.theme.pressableScale
+import com.spytube.app.ui.theme.safeTopBarPadding
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
@@ -175,7 +176,7 @@ fun MoviesSeriesScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .safeTopBarPadding(),
             contentPadding = PaddingValues(top = SpyTubeSpacing.md, bottom = 112.dp)
         ) {
             // Segmented glass toggle (48dp touch targets + WCAG AAA inactive contrast)

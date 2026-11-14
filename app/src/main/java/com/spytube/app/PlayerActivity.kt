@@ -97,27 +97,117 @@ import com.spytube.app.models.SeasonDetailResponse
 import com.spytube.app.api.ApiClient
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.spytube.app.api.BoundedChunkHttpDataSource
 import com.spytube.app.api.NxShaExtractor
-import com.spytube.app.models.CinefyCache
+import com.spytube.app.api.PlaybackSourcePolicy
+import com.spytube.app.models.PlaybackResumeStore
 import com.spytube.app.models.MediaItem
 import com.spytube.app.models.WatchHistoryManager
 import kotlinx.coroutines.delay
 import java.util.Locale
+
+fun formatQualityButtonLabel(raw: String): String {
+    val q = raw.lowercase().trim()
+    return when {
+        q.isEmpty() || q == "auto" || q.startsWith("auto") -> "Quality"
+        q.contains("2160") || q.contains("4k") -> "2160p"
+        q.contains("1440") || q.contains("2k") -> "1440p"
+        q.contains("1080") || q.contains("fhd") -> "1080p"
+        q.contains("720") || q.contains("hd") -> "720p"
+        q.contains("480") || q.contains("sd") -> "480p"
+        q.contains("360") -> "360p"
+        else -> {
+            val m = Regex("""(\d{3,4})p?""").find(raw)
+            if (m != null) "${m.groupValues[1]}p" else "Quality"
+        }
+    }
+}
+
+fun getAudioTrackDisplayName(format: androidx.media3.common.Format, index: Int, totalAudioTracks: Int): String {
+    val lang = format.language?.lowercase()?.trim() ?: ""
+    val label = format.label?.lowercase()?.trim() ?: ""
+
+    // 1. Check ISO 639-1 / 639-2 language tag FIRST (ground truth in MKV/MP4/HLS)
+    val langFromCode = when (lang) {
+        "hi", "hin", "hindi" -> "Hindi"
+        "en", "eng", "english" -> "English"
+        "ta", "tam", "tamil" -> "Tamil"
+        "te", "tel", "telugu" -> "Telugu"
+        "bn", "ben", "bengali" -> "Bengali"
+        "pa", "pan", "punjabi" -> "Punjabi"
+        "mr", "mar", "marathi" -> "Marathi"
+        "gu", "guj", "gujarati" -> "Gujarati"
+        "ml", "mal", "malayalam" -> "Malayalam"
+        "kn", "kan", "kannada" -> "Kannada"
+        "ja", "jpn", "japanese" -> "Japanese"
+        "ko", "kor", "korean" -> "Korean"
+        "es", "spa", "spanish" -> "Spanish"
+        "fr", "fra", "fre", "french" -> "French"
+        "de", "deu", "ger", "german" -> "German"
+        "zh", "zho", "chi", "chinese" -> "Chinese"
+        else -> null
+    }
+    if (langFromCode != null) return langFromCode
+
+    // 2. If lang is "und" or empty, inspect track-specific label (e.g. "Hindi DDP 5.1")
+    if (label.isNotBlank()) {
+        val labelName = when {
+            label.contains("hindi") && !label.contains("english") -> "Hindi"
+            label.contains("english") && !label.contains("hindi") -> "English"
+            label.contains("tamil") && !label.contains("telugu") -> "Tamil"
+            label.contains("telugu") -> "Telugu"
+            label.contains("bengali") -> "Bengali"
+            label.contains("punjabi") -> "Punjabi"
+            label.contains("marathi") -> "Marathi"
+            label.contains("gujarati") -> "Gujarati"
+            label.contains("malayalam") -> "Malayalam"
+            label.contains("kannada") -> "Kannada"
+            label.contains("spanish") -> "Spanish"
+            label.contains("french") -> "French"
+            label.contains("german") -> "German"
+            label.contains("japanese") -> "Japanese"
+            label.contains("korean") -> "Korean"
+            label.contains("chinese") -> "Chinese"
+            else -> format.label
+        }
+        if (labelName != null) return labelName
+    }
+
+    // 3. Fallback to standard Locale or Track number
+    if (lang.isNotBlank() && lang != "und") {
+        try {
+            return Locale.forLanguageTag(lang).displayLanguage.replaceFirstChar { it.uppercase() }
+        } catch (_: Exception) {}
+    }
+
+    return if (totalAudioTracks > 1) "Audio ${index + 1}" else "Default"
+}
 
 fun getSubtitleDisplayName(langOrCode: String): String {
     val l = langOrCode.lowercase().trim()
@@ -344,6 +434,93 @@ class PlayerActivity : ComponentActivity() {
 
 enum class SheetType { None, AudioSubtitles, Quality, Speed, Episodes }
 
+private var cachedDeviceSupportsDolbyVision: Boolean? = null
+
+@OptIn(UnstableApi::class)
+private fun deviceSupportsDolbyVision(): Boolean {
+    cachedDeviceSupportsDolbyVision?.let { return it }
+    val supported = try {
+        MediaCodecSelector.DEFAULT
+            .getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
+            .isNotEmpty()
+    } catch (_: Exception) {
+        false
+    }
+    cachedDeviceSupportsDolbyVision = supported
+    return supported
+}
+
+/**
+ * Rewrites Dolby Vision MIME metadata to its HEVC base layer on hardware without a DoVi decoder,
+ * allowing Main10 HEVC hardware decoders to play Profile 7/8 base layers instead of failing init.
+ */
+@OptIn(UnstableApi::class)
+private fun normalizeDoViFormatIfUnsupported(format: Format): Format {
+    if (format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION || deviceSupportsDolbyVision()) {
+        return format
+    }
+    return format.buildUpon()
+        .setSampleMimeType(MimeTypes.VIDEO_H265)
+        .setCodecs(null)
+        .build()
+}
+
+/**
+ * Video renderer that falls back from Dolby Vision tracks to the underlying HEVC base layer
+ * when the device lacks a native `video/dolby-vision` decoder.
+ */
+@UnstableApi
+private class DoViFallbackMediaCodecVideoRenderer(
+    context: Context,
+    codecAdapterFactory: MediaCodecAdapter.Factory,
+    mediaCodecSelector: MediaCodecSelector,
+    allowedJoiningTimeMs: Long,
+    enableDecoderFallback: Boolean,
+    eventHandler: android.os.Handler,
+    eventListener: VideoRendererEventListener,
+    maxDroppedFramesToNotify: Int
+) : MediaCodecVideoRenderer(
+    context,
+    codecAdapterFactory,
+    mediaCodecSelector,
+    allowedJoiningTimeMs,
+    enableDecoderFallback,
+    eventHandler,
+    eventListener,
+    maxDroppedFramesToNotify
+) {
+    override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int {
+        return super.supportsFormat(mediaCodecSelector, normalizeDoViFormatIfUnsupported(format))
+    }
+
+    override fun getDecoderInfos(
+        mediaCodecSelector: MediaCodecSelector,
+        format: Format,
+        requiresSecureDecoder: Boolean
+    ): List<MediaCodecInfo> {
+        return super.getDecoderInfos(
+            mediaCodecSelector,
+            normalizeDoViFormatIfUnsupported(format),
+            requiresSecureDecoder
+        )
+    }
+
+    override fun onStreamChanged(
+        formats: Array<Format>,
+        startPositionUs: Long,
+        offsetUs: Long,
+        mediaPeriodId: MediaSource.MediaPeriodId
+    ) {
+        val normalized = Array(formats.size) { index -> normalizeDoViFormatIfUnsupported(formats[index]) }
+        super.onStreamChanged(normalized, startPositionUs, offsetUs, mediaPeriodId)
+    }
+
+    override fun onInputFormatChanged(formatHolder: FormatHolder): DecoderReuseEvaluation? {
+        formatHolder.format?.let { formatHolder.format = normalizeDoViFormatIfUnsupported(it) }
+        return super.onInputFormatChanged(formatHolder)
+    }
+}
+
 @UnstableApi
 @Composable
 fun NetflixPlayerScreen(
@@ -369,7 +546,10 @@ fun NetflixPlayerScreen(
     var streamResult by remember { mutableStateOf<NxShaExtractor.StreamResult?>(null) }
     var currentSource by remember { mutableStateOf<NxShaExtractor.StreamSource?>(null) }
     var retryCount by remember { mutableIntStateOf(0) }
-    var retryStatusText by remember { mutableStateOf("") }
+    var directRetryLoopCount by remember { mutableIntStateOf(0) }
+    var streamRequestGeneration by remember { mutableLongStateOf(0L) }
+    var activeExtractionJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val triedDirectUrls = remember { mutableSetOf<String>() }
 
     // Track Selector: Locked to Hindi and Best Highest Bitrate, Subtitles Disabled by default
     val trackSelector = remember {
@@ -386,23 +566,72 @@ fun NetflixPlayerScreen(
     val loadControl = remember {
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000,
-                50_000,
-                1_000, // Instant playback start
-                2_000
+                25_000,
+                60_000,
+                1_500,
+                4_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
 
     val renderersFactory = remember {
-        DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        object : DefaultRenderersFactory(context) {
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: android.os.Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: java.util.ArrayList<Renderer>
+            ) {
+                val tempOut = java.util.ArrayList<Renderer>()
+                super.buildVideoRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    allowedVideoJoiningTimeMs,
+                    tempOut
+                )
+                for (renderer in tempOut) {
+                    if (renderer is MediaCodecVideoRenderer) {
+                        out.add(
+                            DoViFallbackMediaCodecVideoRenderer(
+                                context = context,
+                                codecAdapterFactory = getCodecAdapterFactory(),
+                                mediaCodecSelector = mediaCodecSelector,
+                                allowedJoiningTimeMs = allowedVideoJoiningTimeMs,
+                                enableDecoderFallback = enableDecoderFallback,
+                                eventHandler = eventHandler,
+                                eventListener = eventListener,
+                                maxDroppedFramesToNotify = MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
+                            )
+                        )
+                    } else {
+                        out.add(renderer)
+                    }
+                }
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
     }
 
     val player = remember {
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
             .build()
     }
 
@@ -500,118 +729,13 @@ fun NetflixPlayerScreen(
     var audios by remember { mutableStateOf(emptyList<String>()) }
     var subtitles by remember { mutableStateOf(listOf("Off")) }
     var selectedQuality by remember { mutableStateOf("Auto") }
+    var isExplicitQualitySelected by remember { mutableStateOf(false) }
     var selectedAudio by remember { mutableStateOf("") }
+    var currentAudioAppliedForUrl by remember { mutableStateOf<String?>(null) }
     var selectedSub by remember { mutableStateOf(initialSub) }
     var speed by remember { mutableFloatStateOf(1f) }
     var activeSubtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var embeddedCues by remember { mutableStateOf<List<String>>(emptyList()) }
-
-    fun updateTracksAndSources(
-        tracks: androidx.media3.common.Tracks? = player.currentTracks,
-        result: NxShaExtractor.StreamResult? = streamResult
-    ) {
-        val qList = mutableListOf<String>()
-        val aList = mutableListOf<String>()
-        val sSet = linkedSetOf<String>()
-
-        // 1. From streamResult.allSources & subtitles
-        result?.let { res ->
-            for (src in res.allSources) {
-                if (src.quality.isNotBlank() && src.quality != "Auto") qList += src.quality
-                if (src.language.isNotBlank() && src.language != "Default") aList += src.language
-            }
-            for (sub in res.subtitles) {
-                val clean = getSubtitleDisplayName(sub.label.ifBlank { sub.lang })
-                if (clean.isNotBlank() && clean != "Off") sSet.add(clean)
-            }
-        }
-
-        // 2. From ExoPlayer Tracks (manifest video/audio/subtitles)
-        tracks?.groups?.forEach { g ->
-            if (g.type == C.TRACK_TYPE_VIDEO) {
-                for (j in 0 until g.length) {
-                    val f = g.getTrackFormat(j)
-                    val h = f.height
-                    if (h > 0) {
-                        val normQ = when (h) {
-                            in 1900..2300 -> "2160p (4K)"
-                            in 1350..1550 -> "1440p"
-                            in 1000..1150 -> "1080p"
-                            in 680..760 -> "720p"
-                            in 450..520 -> "480p"
-                            in 330..400 -> "360p"
-                            else -> "${h}p"
-                        }
-                        qList += normQ
-                    }
-                }
-            }
-            if (g.type == C.TRACK_TYPE_AUDIO) {
-                for (j in 0 until g.length) {
-                    val f = g.getTrackFormat(j)
-                    val lang = f.language?.lowercase() ?: ""
-                    val rawLabel = f.label?.lowercase() ?: ""
-                    val combined = "$lang $rawLabel ${f.id ?: ""}".lowercase()
-
-                    val displayName = when {
-                        combined.contains("hindi") || lang == "hi" || lang == "hin" -> "Hindi"
-                        combined.contains("english") || lang == "en" || lang == "eng" -> "English"
-                        combined.contains("tamil") || lang == "ta" || lang == "tam" -> "Tamil"
-                        combined.contains("telugu") || lang == "te" || lang == "tel" -> "Telugu"
-                        combined.contains("bengali") || lang == "bn" || lang == "ben" -> "Bengali"
-                        combined.contains("marathi") || lang == "mr" || lang == "mar" -> "Marathi"
-                        combined.contains("gujarati") || lang == "gu" || lang == "guj" -> "Gujarati"
-                        combined.contains("punjabi") || lang == "pa" || lang == "pan" -> "Punjabi"
-                        combined.contains("malayalam") || lang == "ml" || lang == "mal" -> "Malayalam"
-                        combined.contains("kannada") || lang == "kn" || lang == "kan" -> "Kannada"
-                        combined.contains("spanish") || lang == "es" || lang == "spa" -> "Spanish"
-                        combined.contains("french") || lang == "fr" || lang == "fre" || lang == "fra" -> "French"
-                        combined.contains("german") || lang == "de" || lang == "deu" || lang == "ger" -> "German"
-                        combined.contains("japanese") || lang == "ja" || lang == "jpn" -> "Japanese"
-                        combined.contains("korean") || lang == "ko" || lang == "kor" -> "Korean"
-                        combined.contains("chinese") || lang == "zh" || lang == "zho" || lang == "chi" -> "Chinese"
-                        !f.label.isNullOrBlank() -> f.label!!
-                        !f.language.isNullOrBlank() -> try { java.util.Locale(f.language!!).displayLanguage.replaceFirstChar { it.uppercase() } } catch (e: Exception) { f.language!! }
-                        else -> "Track ${j + 1}"
-                    }
-                    if (displayName.isNotBlank()) aList += displayName
-                }
-            }
-            if (g.type == C.TRACK_TYPE_TEXT) {
-                for (j in 0 until g.length) {
-                    val f = g.getTrackFormat(j)
-                    val raw = f.label ?: f.language ?: ""
-                    val clean = getSubtitleDisplayName(raw)
-                    if (clean.isNotBlank() && clean != "Off") sSet.add(clean)
-                }
-            }
-        }
-
-        // 3. ONLY genuinely available qualities (sorted descending: e.g. 1080p, 720p, 480p)
-        val distinctQualities = qList.distinct().sortedByDescending {
-            it.removeSuffix("p").toIntOrNull() ?: 0
-        }
-        qualities = if (distinctQualities.isNotEmpty()) {
-            listOf("Auto") + distinctQualities
-        } else {
-            listOf("Auto")
-        }
-
-        // 4. ONLY genuinely available audio languages (no dummy additions)
-        val distinctAudios = aList.distinct().filter { it.isNotBlank() }
-        audios = if (distinctAudios.isNotEmpty()) {
-            distinctAudios
-        } else {
-            listOf("Default")
-        }
-
-        if (selectedAudio.isEmpty() || selectedAudio !in audios) {
-            selectedAudio = audios.firstOrNull { it.contains("Hindi", ignoreCase = true) } ?: audios.firstOrNull() ?: "Default"
-        }
-
-        subtitles = listOf("Off") + sSet.toList()
-        android.util.Log.d("PlayerActivity", "Populated Qualities: $qualities, Audios: $audios, Subtitles: $subtitles")
-    }
 
     fun applySubtitle(option: String) {
         selectedSub = option
@@ -747,18 +871,28 @@ fun NetflixPlayerScreen(
         isHls: Boolean,
         resumePosMs: Long? = null
     ) {
-        android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$sourceUrl, isHls=$isHls, subsCount=${subs.size}")
+        val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(sourceUrl)
+        android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$cleanUrl, isHls=$isHls, subsCount=${subs.size}")
         isPlaybackReady = false
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
+
+        val reqHeaders = headers.toMutableMap()
+        if (PlaybackSourcePolicy.shouldStripRefererAndOrigin(cleanUrl)) {
+            reqHeaders.keys.removeAll { it.equals("Referer", ignoreCase = true) || it.equals("Origin", ignoreCase = true) }
+        } else if (cleanUrl.contains("hubcloud") || cleanUrl.contains("hubcdn") || cleanUrl.contains("gpdl") || cleanUrl.contains("fsl")) {
+            reqHeaders["Referer"] = "https://hubcloud.ist/"
+        } else if (cleanUrl.contains("nxsha.space")) {
+            reqHeaders["Referer"] = "https://nxsha.space/"
+        }
+
+        val userAgent = reqHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+        val httpDataSourceFactory = BoundedChunkHttpDataSource.Factory(userAgent = userAgent)
+            .setDefaultRequestProperties(reqHeaders)
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
 
-        val mediaItemBuilder = Media3Item.Builder().setUri(Uri.parse(sourceUrl))
+        val mediaItemBuilder = Media3Item.Builder().setUri(Uri.parse(cleanUrl))
         if (isHls) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
@@ -766,28 +900,397 @@ fun NetflixPlayerScreen(
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
             .createMediaSource(mediaItemBuilder.build())
 
+        // Clear all stale overrides from previous stream so ExoPlayer never freezes or gets stuck
+        currentAudioAppliedForUrl = null
+        val cleanParams = trackSelector.buildUponParameters()
+            .clearOverrides()
+            .clearVideoSizeConstraints()
+            .setForceHighestSupportedBitrate(true)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+
+        val desiredLang = when {
+            selectedAudio.contains("English", ignoreCase = true) -> "en"
+            selectedAudio.contains("Hindi", ignoreCase = true) -> "hi"
+            selectedAudio.contains("Tamil", ignoreCase = true) -> "ta"
+            selectedAudio.contains("Telugu", ignoreCase = true) -> "te"
+            else -> null
+        }
+        if (desiredLang != null) {
+            cleanParams.setPreferredAudioLanguage(desiredLang)
+        }
+
+        trackSelector.setParameters(cleanParams)
+        player.trackSelectionParameters = cleanParams.build()
+
         player.setMediaSource(mediaSource)
         player.prepare()
 
-        // Enforce default quality = best highest bitrate, subtitle default = disabled unless initialSub set
         if (selectedSub != "Off") {
             applySubtitle(selectedSub)
         } else {
             trackSelector.setParameters(
                 trackSelector.buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    .setForceHighestSupportedBitrate(true)
             )
         }
 
         val startPos = resumePosMs ?: run {
-            val savedSec = CinefyCache.getPosition(context, title)
+            val savedSec = PlaybackResumeStore.getPosition(context, title)
             if (savedSec > 5f) (savedSec * 1000L).toLong() else 0L
         }
         if (startPos > 0L) {
             player.seekTo(startPos)
         }
         player.playWhenReady = true
+        player.play()
+    }
+
+    fun applyAudio(option: String, tracksToUse: androidx.media3.common.Tracks? = null) {
+        selectedAudio = option
+        val groups = (tracksToUse ?: player.currentTracks).groups
+        val target = option.lowercase().trim()
+
+        var totalAudioCount = 0
+        for (i in 0 until groups.size) {
+            val g = groups[i]
+            if (g.type == C.TRACK_TYPE_AUDIO) totalAudioCount += g.length
+        }
+
+        // If audio tracks haven't finished loading from stream yet, do not attempt to override or switch stream
+        if (totalAudioCount == 0) {
+            android.util.Log.d("PlayerActivity", "applyAudio deferred: 0 audio tracks ready yet for $option")
+            return
+        }
+
+        data class AudioCandidate(
+            val group: androidx.media3.common.Tracks.Group,
+            val trackIndex: Int,
+            val format: androidx.media3.common.Format,
+            val displayName: String,
+            val isSupported: Boolean,
+            val score: Int
+        )
+
+        val matchingCandidates = mutableListOf<AudioCandidate>()
+        val allAudioCandidates = mutableListOf<AudioCandidate>()
+
+        var currentAudioIdx = 0
+        for (i in 0 until groups.size) {
+            val g = groups[i]
+            if (g.type != C.TRACK_TYPE_AUDIO) continue
+            for (j in 0 until g.length) {
+                val f = g.getTrackFormat(j)
+                val trackName = getAudioTrackDisplayName(f, currentAudioIdx, totalAudioCount)
+                currentAudioIdx++
+
+                val lang = f.language?.lowercase()?.trim() ?: ""
+                val label = f.label?.lowercase()?.trim() ?: ""
+                val mime = (f.sampleMimeType ?: "").lowercase()
+                val isSupported = g.isTrackSupported(j)
+
+                // Compatibility score: prioritize decodable supported formats (AC3, E-AC3, AAC, Opus, FLAC, Vorbis, PCM)
+                var score = 0
+                if (isSupported) score += 5000
+                if (mime.contains("eac3") || mime.contains("ac3") || mime.contains("mp4a") || mime.contains("aac") || mime.contains("opus") || mime.contains("vorbis") || mime.contains("flac") || mime.contains("raw")) {
+                    score += 2500
+                }
+                if (f.channelCount in 1..6) score += 200
+                // Lossless 7.1 formats like TrueHD/MLP or unhandled DTS-HD are deprioritized if not supported
+                if ((mime.contains("truehd") || mime.contains("mlp") || mime.contains("dts")) && !isSupported) {
+                    score -= 3000
+                }
+
+                val candidate = AudioCandidate(g, j, f, trackName, isSupported, score)
+                allAudioCandidates.add(candidate)
+
+                val isMatch = trackName.equals(option, ignoreCase = true) ||
+                    when {
+                        target == "hindi" || target.startsWith("hindi") -> lang == "hi" || lang == "hin" || (label.contains("hindi") && !label.contains("english"))
+                        target == "english" || target.startsWith("english") -> lang == "en" || lang == "eng" || (label.contains("english") && !label.contains("hindi"))
+                        target == "tamil" || target.startsWith("tamil") -> lang == "ta" || lang == "tam" || label.contains("tamil")
+                        target == "telugu" || target.startsWith("telugu") -> lang == "te" || lang == "tel" || label.contains("telugu")
+                        target == "bengali" || target.startsWith("bengali") -> lang == "bn" || lang == "ben" || label.contains("bengali")
+                        target == "malayalam" || target.startsWith("malayalam") -> lang == "ml" || lang == "mal" || label.contains("malayalam")
+                        target == "kannada" || target.startsWith("kannada") -> lang == "kn" || lang == "kan" || label.contains("kannada")
+                        target == "marathi" || target.startsWith("marathi") -> lang == "mr" || lang == "mar" || label.contains("marathi")
+                        target == "gujarati" || target.startsWith("gujarati") -> lang == "gu" || lang == "guj" || label.contains("gujarati")
+                        target == "punjabi" || target.startsWith("punjabi") -> lang == "pa" || lang == "pan" || label.contains("punjabi")
+                        target == "spanish" || target.startsWith("spanish") -> lang == "es" || lang == "spa" || label.contains("spanish")
+                        target == "french" || target.startsWith("french") -> lang == "fr" || lang == "fre" || lang == "fra" || label.contains("french")
+                        target == "german" || target.startsWith("german") -> lang == "de" || lang == "deu" || lang == "ger" || label.contains("german")
+                        target == "japanese" || target.startsWith("japanese") -> lang == "ja" || lang == "jpn" || label.contains("japanese")
+                        target == "korean" || target.startsWith("korean") -> lang == "ko" || lang == "kor" || label.contains("korean")
+                        target == "chinese" || target.startsWith("chinese") -> lang == "zh" || lang == "zho" || label.contains("chinese")
+                        else -> trackName.contains(target, ignoreCase = true)
+                    }
+
+                if (isMatch) {
+                    matchingCandidates.add(candidate)
+                }
+            }
+        }
+
+        // Always pick highest scoring candidate matching requested language first, then decodable format
+        val chosen = matchingCandidates.filter { it.isSupported }.maxByOrNull { it.score }
+            ?: matchingCandidates.maxByOrNull { it.score }
+            ?: allAudioCandidates.filter { it.isSupported }.maxByOrNull { it.score }
+            ?: allAudioCandidates.maxByOrNull { it.score }
+
+        if (chosen != null) {
+            val preferredLang = when {
+                target.contains("hindi") -> "hi"
+                target.contains("english") -> "en"
+                target.contains("tamil") -> "ta"
+                target.contains("telugu") -> "te"
+                else -> (chosen.format.language ?: "").trim()
+            }
+            val params = trackSelector.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setOverrideForType(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex))
+            if (preferredLang.isNotBlank() && preferredLang != "und") {
+                params.setPreferredAudioLanguage(preferredLang)
+            }
+            trackSelector.setParameters(params)
+            player.trackSelectionParameters = params.build()
+            currentAudioAppliedForUrl = currentSource?.url
+            android.util.Log.d("PlayerActivity", "applyAudio: selected ${chosen.displayName} (track ${chosen.trackIndex}, mime=${chosen.format.sampleMimeType}, supported=${chosen.isSupported}, score=${chosen.score}) for option=$option")
+            return
+        }
+
+        // Never switch away to a different stream URL if playing a direct download / 4K stream
+        val isDirectStream = currentSource?.isHls == false || currentSource?.quality?.contains("•") == true || (currentSource?.url?.contains("r2.cloudflarestorage") == true) || selectedQuality.contains("4k", ignoreCase = true) || selectedQuality.contains("2160")
+        if (!isDirectStream) {
+            val src = streamResult?.allSources?.firstOrNull { it.language.equals(option, ignoreCase = true) }
+            if (src != null && src.url != currentSource?.url) {
+                currentSource = src
+                loadAndPlayStream(src.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), src.isHls, player.currentPosition)
+            }
+        }
+    }
+
+    fun applyQuality(option: String) {
+        streamRequestGeneration++
+        activeExtractionJob?.cancel()
+        activeExtractionJob = null
+        val isAutoOption = option == "Auto" || option.startsWith("Auto")
+        selectedQuality = if (isAutoOption) "Auto" else option
+        isExplicitQualitySelected = !isAutoOption
+        triedDirectUrls.clear()
+        retryCount = 0
+        directRetryLoopCount = 0
+        extractionFailed = false
+
+        val params = trackSelector.buildUponParameters()
+        if (isAutoOption) {
+            val clean = params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearVideoSizeConstraints()
+                .setForceHighestSupportedBitrate(true)
+            trackSelector.setParameters(clean)
+            player.trackSelectionParameters = clean.build()
+            val primary = streamResult?.primarySource
+            if (primary != null && primary.url != currentSource?.url) {
+                currentSource = primary
+                loadAndPlayStream(primary.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), primary.isHls, player.currentPosition.coerceAtLeast(0L))
+            }
+        } else {
+            val resetVideo = params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearVideoSizeConstraints()
+                .setForceHighestSupportedBitrate(true)
+
+            // 1. Exact direct / stream source URL matching the user's explicit selection (never switch releases or downgrade)
+            val directMatch = PlaybackSourcePolicy.selectBestSourceForQuality(
+                option = option,
+                sources = streamResult?.allSources.orEmpty(),
+                strictExactOnly = true
+            )
+            if (directMatch != null) {
+                if (directMatch.url != currentSource?.url || !isPlaybackReady || extractionFailed) {
+                    trackSelector.setParameters(resetVideo)
+                    player.trackSelectionParameters = resetVideo.build()
+                    currentSource = directMatch
+                    loadAndPlayStream(
+                        sourceUrl = directMatch.url,
+                        headers = streamResult?.headers ?: emptyMap(),
+                        subs = streamResult?.subtitles ?: emptyList(),
+                        isHls = directMatch.isHls,
+                        resumePosMs = player.currentPosition.coerceAtLeast(0L)
+                    )
+                }
+                return
+            }
+
+            // 2. Try ExoPlayer internal tracks (multi-bitrate HLS)
+            val targetH = when {
+                option.contains("2160") || option.contains("4k", ignoreCase = true) -> 2160
+                option.contains("1440") -> 1440
+                option.contains("1080") -> 1080
+                option.contains("720") -> 720
+                option.contains("480") -> 480
+                option.contains("360") -> 360
+                else -> option.removeSuffix("p").toIntOrNull() ?: 0
+            }
+
+            var matchedInTracks = false
+            if (targetH > 0) {
+                val groups = player.currentTracks.groups
+                var bestGroup: androidx.media3.common.Tracks.Group? = null
+                var bestIndex = -1
+                var bestDiff = Int.MAX_VALUE
+
+                for (i in 0 until groups.size) {
+                    val g = groups[i]
+                    if (g.type != C.TRACK_TYPE_VIDEO) continue
+                    for (j in 0 until g.length) {
+                        val formatH = g.getTrackFormat(j).height
+                        val diff = kotlin.math.abs(formatH - targetH)
+                        if (diff < bestDiff && diff <= 45) {
+                            bestDiff = diff
+                            bestGroup = g
+                            bestIndex = j
+                        }
+                    }
+                }
+
+                if (bestGroup != null && bestIndex >= 0) {
+                    val actualH = bestGroup.getTrackFormat(bestIndex).height
+                    val builder = params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .setMinVideoSize(0, actualH)
+                        .setMaxVideoSize(Int.MAX_VALUE, actualH)
+                        .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIndex))
+                    trackSelector.setParameters(builder)
+                    player.trackSelectionParameters = builder.build()
+                    matchedInTracks = true
+                }
+            }
+
+            // Do not silently fall back to a different release or resolution when user explicitly picked a quality
+            if (!matchedInTracks) {
+                player.stop()
+                isBuffering = false
+                isExtracting = false
+                extractionFailed = true
+            }
+        }
+    }
+
+    fun updateTracksAndSources(
+        tracks: androidx.media3.common.Tracks? = player.currentTracks,
+        result: NxShaExtractor.StreamResult? = streamResult
+    ) {
+        val aList = mutableListOf<String>()
+        val sSet = linkedSetOf<String>()
+
+        // 1. From streamResult.allSources & subtitles
+        result?.let { res ->
+            for (src in res.allSources) {
+                if (src.language.isNotBlank() && src.language != "Default") {
+                    if (src.language.contains(",")) {
+                        src.language.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { aList += it }
+                    } else {
+                        aList += src.language
+                    }
+                }
+            }
+            for (sub in res.subtitles) {
+                val clean = getSubtitleDisplayName(sub.label.ifBlank { sub.lang })
+                if (clean.isNotBlank() && clean != "Off") sSet.add(clean)
+            }
+        }
+
+        // 2. From ExoPlayer Tracks (manifest video/audio/subtitles)
+        val embeddedAudioNames = mutableListOf<String>()
+        val videoTrackHeights = mutableListOf<Int>()
+        var currentlyPlayingAudio: String? = null
+
+        var totalAudioCount = 0
+        tracks?.groups?.forEach { g ->
+            if (g.type == C.TRACK_TYPE_AUDIO) totalAudioCount += g.length
+        }
+
+        var currentAudioIdx = 0
+        tracks?.groups?.forEach { g ->
+            if (g.type == C.TRACK_TYPE_VIDEO) {
+                for (j in 0 until g.length) {
+                    val f = g.getTrackFormat(j)
+                    if (f.height > 0) videoTrackHeights += f.height
+                }
+            }
+            if (g.type == C.TRACK_TYPE_AUDIO) {
+                for (j in 0 until g.length) {
+                    val f = g.getTrackFormat(j)
+                    val name = getAudioTrackDisplayName(f, currentAudioIdx, totalAudioCount)
+                    currentAudioIdx++
+                    embeddedAudioNames += name
+                    if (g.isTrackSelected(j)) {
+                        currentlyPlayingAudio = name
+                    }
+                }
+            }
+            if (g.type == C.TRACK_TYPE_TEXT) {
+                for (j in 0 until g.length) {
+                    val f = g.getTrackFormat(j)
+                    val raw = f.label ?: f.language ?: ""
+                    val clean = getSubtitleDisplayName(raw)
+                    if (clean.isNotBlank() && clean != "Off") sSet.add(clean)
+                }
+            }
+        }
+
+        // 3. ONLY genuinely available qualities (preserves individual direct sizes; suppresses redundant track rows)
+        qualities = PlaybackSourcePolicy.buildQualityMenuOptions(
+            sources = result?.allSources ?: streamResult?.allSources.orEmpty(),
+            trackHeights = videoTrackHeights,
+            playingIsDirect = currentSource?.isHls == false
+        )
+
+        // 4. ONLY genuinely available audio languages (prioritizing embedded tracks)
+        val distinctAudios = if (embeddedAudioNames.isNotEmpty()) {
+            embeddedAudioNames.distinct()
+        } else {
+            aList.distinct().filter { it.isNotBlank() }
+        }
+
+        audios = if (distinctAudios.isNotEmpty()) {
+            distinctAudios
+        } else {
+            listOf("Default")
+        }
+
+        // Auto-select and enforce target audio language:
+        // 1. Maintain user's current selectedAudio if present in audios
+        // 2. Otherwise prefer Hindi if available
+        // 3. Otherwise prefer English if available
+        // 4. Otherwise first available audio track
+        val targetAudio = when {
+            selectedAudio.isNotBlank() && audios.any { it.equals(selectedAudio, ignoreCase = true) } -> {
+                audios.first { it.equals(selectedAudio, ignoreCase = true) }
+            }
+            audios.any { it.contains("Hindi", ignoreCase = true) } -> {
+                audios.first { it.contains("Hindi", ignoreCase = true) }
+            }
+            audios.any { it.contains("English", ignoreCase = true) } -> {
+                audios.first { it.contains("English", ignoreCase = true) }
+            }
+            else -> audios.firstOrNull() ?: "Default"
+        }
+
+        val hasAudioOverride = player.trackSelectionParameters.overrides.any { it.value.type == C.TRACK_TYPE_AUDIO }
+        val needApply = currentAudioAppliedForUrl != currentSource?.url ||
+            !hasAudioOverride ||
+            currentlyPlayingAudio == null ||
+            !currentlyPlayingAudio.equals(targetAudio, ignoreCase = true)
+
+        if (totalAudioCount > 0 && needApply && audios.isNotEmpty()) {
+            applyAudio(targetAudio, tracks)
+        } else if (currentlyPlayingAudio != null) {
+            selectedAudio = currentlyPlayingAudio
+        } else {
+            selectedAudio = targetAudio
+        }
+
+        subtitles = listOf("Off") + sSet.toList()
+        android.util.Log.d("PlayerActivity", "Populated Qualities: $qualities, Audios: $audios, Subtitles: $subtitles (playing=$currentlyPlayingAudio, target=$targetAudio)")
     }
 
     var preloadedNextResult by remember { mutableStateOf<NxShaExtractor.StreamResult?>(null) }
@@ -802,7 +1305,8 @@ fun NetflixPlayerScreen(
         coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 android.util.Log.d("PlayerActivity", "Preloading next episode $currentSeason:$nextEp in background...")
-                val res = NxShaExtractor.extractTv(tmdbId, currentSeason, nextEp, lang = "hi")
+                val res = NxShaExtractor.extractTv(tmdbId, currentSeason, nextEp, lang = "hi", title = title)
+
                 if (res != null) {
                     preloadedNextResult = res
                     preloadedEpisodeKey = key
@@ -824,10 +1328,17 @@ fun NetflixPlayerScreen(
 
         if (preloadedEpisodeKey == key && preloadedNextResult != null) {
             val cachedResult = preloadedNextResult!!
+            streamRequestGeneration++
+            activeExtractionJob?.cancel()
+            activeExtractionJob = null
             currentEpisode = nextEp
+            triedDirectUrls.clear()
+            directRetryLoopCount = 0
+            retryCount = 0
             streamResult = cachedResult
             currentSource = cachedResult.primarySource
-            selectedQuality = cachedResult.primarySource.quality
+            isExplicitQualitySelected = false
+            selectedQuality = "Auto"
             isExtracting = false
             extractionFailed = false
 
@@ -848,7 +1359,11 @@ fun NetflixPlayerScreen(
         }
     }
 
-    fun startExtraction(isUserRetry: Boolean = false) {
+    fun startExtraction(
+        isUserRetry: Boolean = false,
+        preferredQuality: String? = null,
+        preservePositionMs: Long? = null
+    ) {
         if (directM3u8 != null) {
             isExtracting = false
             loadAndPlayStream(directM3u8, emptyMap(), emptyList(), directM3u8.contains(".m3u8"))
@@ -863,32 +1378,56 @@ fun NetflixPlayerScreen(
 
         if (isUserRetry) {
             retryCount = 0
+            directRetryLoopCount = 0
+            triedDirectUrls.clear()
             NxShaExtractor.clearCache()
         }
 
+        val hasExplicitPref = !preferredQuality.isNullOrBlank() &&
+            preferredQuality != "Auto" &&
+            !preferredQuality.startsWith("Auto")
+        isExplicitQualitySelected = hasExplicitPref
+        if (!hasExplicitPref) {
+            selectedQuality = "Auto"
+        }
+        val requestGen = ++streamRequestGeneration
+        activeExtractionJob?.cancel()
         isExtracting = true
         extractionFailed = false
 
-        coroutineScope.launch {
+        activeExtractionJob = coroutineScope.launch {
             var res: NxShaExtractor.StreamResult? = null
+            val pendingSources = java.util.concurrent.ConcurrentLinkedQueue<NxShaExtractor.StreamSource>()
             val pendingSubs = java.util.concurrent.ConcurrentLinkedQueue<NxShaExtractor.Subtitle>()
             val maxAttempts = 3
             for (attempt in 1..maxAttempts) {
+                if (requestGen != streamRequestGeneration) return@launch
                 try {
-                    retryStatusText = if (attempt > 1) "Retrying stream ($attempt/$maxAttempts)..." else ""
-                    android.util.Log.d("PlayerActivity", "Extracting stream (attempt $attempt/$maxAttempts)...")
-                    val onMore: (List<NxShaExtractor.StreamSource>) -> Unit = { moreSources ->
-                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                            val current = streamResult ?: return@launch
-                            val combined = (current.allSources + moreSources).distinctBy { it.url }
-                            streamResult = current.copy(allSources = combined)
-                            updateTracksAndSources(result = streamResult)
-                            android.util.Log.d("PlayerActivity", "Discovered ${moreSources.size} more sources in background! Total sources: ${combined.size}")
+                    android.util.Log.d("PlayerActivity", "Extracting stream (attempt $attempt/$maxAttempts, preferredQuality=$preferredQuality)...")
+                    val onMore: ((List<NxShaExtractor.StreamSource>) -> Unit)? = if (hasExplicitPref) {
+                        // Await direct4kJob inside raceParallelExtract so exact requested release/quality is present
+                        null
+                    } else {
+                        { moreSources ->
+                            pendingSources.addAll(moreSources)
+                            coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                if (requestGen != streamRequestGeneration) return@launch
+                                val current = streamResult
+                                if (current != null) {
+                                    val combined = PlaybackSourcePolicy.mergeAndDeduplicateSources(current.allSources + moreSources)
+                                    if (combined != current.allSources) {
+                                        streamResult = current.copy(allSources = combined)
+                                        updateTracksAndSources(result = streamResult)
+                                        android.util.Log.d("PlayerActivity", "Discovered ${moreSources.size} more sources in background! Total sources: ${combined.size}")
+                                    }
+                                }
+                            }
                         }
                     }
                     val onMoreSubs: (List<NxShaExtractor.Subtitle>) -> Unit = { moreSubs ->
                         pendingSubs.addAll(moreSubs)
                         coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                            if (requestGen != streamRequestGeneration) return@launch
                             val current = streamResult
                             if (current != null) {
                                 val combined = (current.subtitles + moreSubs).distinctBy { it.url }
@@ -904,12 +1443,13 @@ fun NetflixPlayerScreen(
                         }
                     }
                     res = if (isTv) {
-                        NxShaExtractor.extractTv(tmdbId, currentSeason, currentEpisode, lang = "hi", onMoreSources = onMore, onSubtitles = onMoreSubs)
+                        NxShaExtractor.extractTv(tmdbId, currentSeason, currentEpisode, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs)
                     } else {
-                        NxShaExtractor.extractMovie(tmdbId, lang = "hi", onMoreSources = onMore, onSubtitles = onMoreSubs)
+                        NxShaExtractor.extractMovie(tmdbId, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs)
                     }
                     if (res != null) break
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     android.util.Log.e("PlayerActivity", "Extraction attempt $attempt failed", e)
                 }
                 if (attempt < maxAttempts) {
@@ -918,21 +1458,49 @@ fun NetflixPlayerScreen(
                 }
             }
 
+            if (requestGen != streamRequestGeneration) return@launch
+
             if (res != null) {
-                retryStatusText = ""
                 retryCount = 0
+                val allSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(res.allSources + pendingSources)
                 val allSubs = (res.subtitles + pendingSubs).distinctBy { it.url }
-                val finalRes = res.copy(subtitles = allSubs)
+                val finalRes = res.copy(allSources = allSources, subtitles = allSubs)
                 streamResult = finalRes
-                currentSource = finalRes.primarySource
-                selectedQuality = finalRes.primarySource.quality
+
+                val chosenSource: NxShaExtractor.StreamSource = if (hasExplicitPref) {
+                    val exactMatch = PlaybackSourcePolicy.selectBestSourceForQuality(
+                        option = preferredQuality!!,
+                        sources = finalRes.allSources,
+                        strictExactOnly = true
+                    )
+                    if (exactMatch == null) {
+                        // Never silently downgrade or play a different release when user selected an explicit quality
+                        isExtracting = false
+                        isBuffering = false
+                        extractionFailed = true
+                        currentSource = null
+                        selectedQuality = preferredQuality
+                        isExplicitQualitySelected = true
+                        updateTracksAndSources(result = finalRes)
+                        return@launch
+                    }
+                    selectedQuality = preferredQuality
+                    isExplicitQualitySelected = true
+                    exactMatch
+                } else {
+                    isExplicitQualitySelected = false
+                    selectedQuality = "Auto"
+                    finalRes.primarySource
+                }
+                currentSource = chosenSource
                 isExtracting = false
                 updateTracksAndSources(result = finalRes)
                 loadAndPlayStream(
-                    sourceUrl = finalRes.primarySource.url,
+                    sourceUrl = chosenSource.url,
                     headers = finalRes.headers,
                     subs = finalRes.subtitles,
-                    isHls = finalRes.primarySource.isHls
+                    isHls = chosenSource.isHls,
+                    resumePosMs = preservePositionMs
                 )
                 if (selectedSub != "Off") {
                     applySubtitle(selectedSub)
@@ -942,12 +1510,13 @@ fun NetflixPlayerScreen(
             } else {
                 isExtracting = false
                 extractionFailed = true
-                retryStatusText = ""
             }
         }
     }
 
     LaunchedEffect(tmdbId, currentSeason, currentEpisode) {
+        triedDirectUrls.clear()
+        directRetryLoopCount = 0
         startExtraction()
     }
 
@@ -958,6 +1527,12 @@ fun NetflixPlayerScreen(
                 updateTracksAndSources(tracks = tracks)
                 if (selectedSub != "Off" && activeSubtitleCues.isEmpty()) {
                     applySubtitle(selectedSub)
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    android.util.Log.i("PlayerActivity", "Video size active: ${videoSize.width}x${videoSize.height}, selectedQuality=$selectedQuality, url=${currentSource?.url}")
                 }
             }
 
@@ -972,28 +1547,100 @@ fun NetflixPlayerScreen(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val httpErr = error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
-                android.util.Log.e("PlayerActivity", "Playback error: ${error.message}, failed URI=${httpErr?.dataSpec?.uri}, responseCode=${httpErr?.responseCode}", error)
-                if (player.currentPosition > 5000L && retryCount == 0) {
-                    player.seekTo(0L)
-                    player.prepare()
-                    player.play()
+                android.util.Log.e(
+                    "PlayerActivity",
+                    "Playback error: code=${error.errorCodeName}, msg=${error.message}, failed URI=${httpErr?.dataSpec?.uri}, responseCode=${httpErr?.responseCode}, selectedQuality=$selectedQuality, explicit=$isExplicitQualitySelected, currentUrl=${currentSource?.url}",
+                    error
+                )
+                currentSource?.url?.let { triedDirectUrls.add(it) }
+
+                val explicitSelected = isExplicitQualitySelected &&
+                    selectedQuality != "Auto" &&
+                    !selectedQuality.startsWith("Auto")
+
+                // Explicit selection NEVER switches quality or release size — only identical untried mirrors or same-quality reconnects
+                val nextSource = PlaybackSourcePolicy.nextFallbackSource(
+                    selectedQuality = if (explicitSelected) selectedQuality else "Auto",
+                    currentSource = currentSource,
+                    allSources = streamResult?.allSources.orEmpty(),
+                    triedUrls = triedDirectUrls
+                )
+
+                if (nextSource != null) {
+                    retryCount++
+                    val errGen = streamRequestGeneration
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    android.util.Log.d(
+                        "PlayerActivity",
+                        "Trying next untried ${if (explicitSelected) "identical-quality" else "Auto"} mirror: quality=${nextSource.quality}, url=${nextSource.url} (tried=${triedDirectUrls.size})"
+                    )
+                    coroutineScope.launch {
+                        kotlinx.coroutines.delay(350L)
+                        if (errGen != streamRequestGeneration) return@launch
+                        currentSource = nextSource
+                        loadAndPlayStream(
+                            sourceUrl = nextSource.url,
+                            headers = streamResult?.headers ?: emptyMap(),
+                            subs = streamResult?.subtitles ?: emptyList(),
+                            isHls = nextSource.isHls,
+                            resumePosMs = resumePos
+                        )
+                    }
                     return
                 }
-                if (retryCount < 3) {
+
+                val isFatalCodecError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+
+                if (explicitSelected) {
+                    if (!isFatalCodecError && directRetryLoopCount < 3) {
+                        directRetryLoopCount++
+                        triedDirectUrls.clear()
+                        val errGen = streamRequestGeneration
+                        val targetQuality = selectedQuality
+                        val resumePos = player.currentPosition.coerceAtLeast(0L)
+                        android.util.Log.d(
+                            "PlayerActivity",
+                            "Re-extracting fresh links preserving exact selection=$targetQuality (attempt #$directRetryLoopCount/3)"
+                        )
+                        coroutineScope.launch {
+                            kotlinx.coroutines.delay(1200L)
+                            if (errGen != streamRequestGeneration) return@launch
+                            NxShaExtractor.clearCache()
+                            startExtraction(
+                                isUserRetry = false,
+                                preferredQuality = targetQuality,
+                                preservePositionMs = resumePos
+                            )
+                        }
+                    } else {
+                        player.stop()
+                        isBuffering = false
+                        isExtracting = false
+                        extractionFailed = true
+                    }
+                    return
+                }
+
+                if (!isFatalCodecError && retryCount < 3) {
                     retryCount++
-                    android.util.Log.d("PlayerActivity", "Playback error, auto-retrying ($retryCount/3)...")
+                    val errGen = streamRequestGeneration
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
                     coroutineScope.launch {
                         kotlinx.coroutines.delay(1000L * retryCount)
-                        val nextSource = streamResult?.allSources?.firstOrNull { it.id != currentSource?.id }
-                        if (nextSource != null) {
-                            currentSource = nextSource
-                            loadAndPlayStream(nextSource.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), nextSource.isHls, 0L)
-                        } else {
-                            NxShaExtractor.clearCache()
-                            startExtraction(isUserRetry = false)
-                        }
+                        if (errGen != streamRequestGeneration) return@launch
+                        NxShaExtractor.clearCache()
+                        startExtraction(
+                            isUserRetry = false,
+                            preferredQuality = null,
+                            preservePositionMs = resumePos
+                        )
                     }
                 } else {
+                    player.stop()
+                    isBuffering = false
+                    isExtracting = false
                     extractionFailed = true
                 }
             }
@@ -1003,6 +1650,7 @@ fun NetflixPlayerScreen(
                 if (state == Player.STATE_READY) {
                     isPlaybackReady = true
                     retryCount = 0
+                    directRetryLoopCount = 0
                     duration = player.duration.coerceAtLeast(0L)
                     updateTracksAndSources(tracks = player.currentTracks)
                 }
@@ -1019,7 +1667,7 @@ fun NetflixPlayerScreen(
             buffered = player.bufferedPosition.coerceAtLeast(0L)
             duration = player.duration.coerceAtLeast(0L)
             if (position > 5000L && duration > 0L) {
-                CinefyCache.savePosition(context, title, position / 1000.0)
+                PlaybackResumeStore.savePosition(context, title, position / 1000.0)
             }
             delay(150)
         }
@@ -1083,119 +1731,6 @@ fun NetflixPlayerScreen(
     fun seekBy(ms: Long) {
         player.seekTo((player.currentPosition + ms).coerceIn(0L, duration))
         controlsVisible = true
-    }
-
-    fun applyQuality(option: String) {
-        selectedQuality = option
-        val params = trackSelector.buildUponParameters()
-        if (option == "Auto" || option.startsWith("Auto")) {
-            trackSelector.setParameters(
-                params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .clearVideoSizeConstraints()
-                    .setForceHighestSupportedBitrate(true)
-            )
-            val primary = streamResult?.primarySource
-            if (primary != null && primary.url != currentSource?.url) {
-                currentSource = primary
-                loadAndPlayStream(primary.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), primary.isHls, player.currentPosition)
-            }
-        } else {
-            val targetH = option.removeSuffix("p").removeSuffix(" (4K)").toIntOrNull()
-            var matchedInTracks = false
-            if (targetH != null) {
-                val groups = player.currentTracks.groups
-                var bestGroup: androidx.media3.common.Tracks.Group? = null
-                var bestIndex = -1
-                var bestDiff = Int.MAX_VALUE
-
-                for (i in 0 until groups.size) {
-                    val g = groups[i]
-                    if (g.type != C.TRACK_TYPE_VIDEO) continue
-                    for (j in 0 until g.length) {
-                        val formatH = g.getTrackFormat(j).height
-                        val diff = kotlin.math.abs(formatH - targetH)
-                        if (diff < bestDiff && diff <= 45) {
-                            bestDiff = diff
-                            bestGroup = g
-                            bestIndex = j
-                        }
-                    }
-                }
-
-                if (bestGroup != null && bestIndex >= 0) {
-                    val actualH = bestGroup.getTrackFormat(bestIndex).height
-                    val builder = params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        .setMinVideoSize(0, actualH)
-                        .setMaxVideoSize(Int.MAX_VALUE, actualH)
-                        .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIndex))
-                    trackSelector.setParameters(builder)
-                    matchedInTracks = true
-                }
-            }
-
-            if (!matchedInTracks) {
-                val src = streamResult?.allSources?.firstOrNull { it.quality == option }
-                if (src != null && src.url != currentSource?.url) {
-                    currentSource = src
-                    loadAndPlayStream(src.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), src.isHls, player.currentPosition)
-                }
-            }
-        }
-    }
-
-    fun applyAudio(option: String) {
-        selectedAudio = option
-        val groups = player.currentTracks.groups
-        var matchedInTracks = false
-        val target = option.lowercase()
-
-        for (i in 0 until groups.size) {
-            val g = groups[i]
-            if (g.type != C.TRACK_TYPE_AUDIO) continue
-            for (j in 0 until g.length) {
-                val f = g.getTrackFormat(j)
-                val lang = f.language?.lowercase() ?: ""
-                val label = f.label?.lowercase() ?: ""
-                val combined = "$lang $label ${f.id ?: ""}".lowercase()
-
-                val isMatch = when (target) {
-                    "hindi" -> combined.contains("hindi") || lang == "hi" || lang == "hin"
-                    "english" -> combined.contains("english") || lang == "en" || lang == "eng"
-                    "tamil" -> combined.contains("tamil") || lang == "ta" || lang == "tam"
-                    "telugu" -> combined.contains("telugu") || lang == "te" || lang == "tel"
-                    "bengali" -> combined.contains("bengali") || lang == "bn" || lang == "ben"
-                    "malayalam" -> combined.contains("malayalam") || lang == "ml" || lang == "mal"
-                    "kannada" -> combined.contains("kannada") || lang == "kn" || lang == "kan"
-                    "marathi" -> combined.contains("marathi") || lang == "mr" || lang == "mar"
-                    "gujarati" -> combined.contains("gujarati") || lang == "gu" || lang == "guj"
-                    "punjabi" -> combined.contains("punjabi") || lang == "pa" || lang == "pan"
-                    "spanish" -> combined.contains("spanish") || lang == "es" || lang == "spa"
-                    "french" -> combined.contains("french") || lang == "fr" || lang == "fre" || lang == "fra"
-                    "german" -> combined.contains("german") || lang == "de" || lang == "deu" || lang == "ger"
-                    "japanese" -> combined.contains("japanese") || lang == "ja" || lang == "jpn"
-                    "korean" -> combined.contains("korean") || lang == "ko" || lang == "kor"
-                    "chinese" -> combined.contains("chinese") || lang == "zh" || lang == "zho"
-                    else -> combined.contains(target)
-                }
-
-                if (isMatch) {
-                    val params = trackSelector.buildUponParameters()
-                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, j))
-                    trackSelector.setParameters(params)
-                    matchedInTracks = true
-                    break
-                }
-            }
-            if (matchedInTracks) break
-        }
-
-        if (!matchedInTracks) {
-            val src = streamResult?.allSources?.firstOrNull { it.language.equals(option, ignoreCase = true) }
-            if (src != null && src.url != currentSource?.url) {
-                currentSource = src
-                loadAndPlayStream(src.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), src.isHls, player.currentPosition)
-            }
-        }
     }
 
     LaunchedEffect(isPip) {
@@ -1335,25 +1870,13 @@ fun NetflixPlayerScreen(
 
         // Buffering / Loading Indicator when controls are hidden or locked
         if (!isPip && isLoading && (!controlsVisible || isScreenLocked)) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(52.dp),
-                    color = Color(0xFFE50914),
-                    strokeWidth = 3.5.dp
-                )
-                if (retryStatusText.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        retryStatusText,
-                        color = Color.White.copy(0.9f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(52.dp),
+                color = Color(0xFFE50914),
+                strokeWidth = 3.5.dp
+            )
         }
 
         // Netflix Content Rating Advisory Badge (shown for 5 seconds at playback start, matching Image 1)
@@ -1534,7 +2057,10 @@ fun NetflixPlayerScreen(
                     autoRetryCountdown--
                 }
                 if (extractionFailed) {
-                    startExtraction(isUserRetry = true)
+                    val preservedQuality = selectedQuality.takeIf {
+                        isExplicitQualitySelected && it != "Auto" && !it.startsWith("Auto")
+                    }
+                    startExtraction(isUserRetry = true, preferredQuality = preservedQuality)
                 }
             }
 
@@ -1557,7 +2083,10 @@ fun NetflixPlayerScreen(
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = {
-                        startExtraction(isUserRetry = true)
+                        val preservedQuality = selectedQuality.takeIf {
+                            isExplicitQualitySelected && it != "Auto" && !it.startsWith("Auto")
+                        }
+                        startExtraction(isUserRetry = true, preferredQuality = preservedQuality)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
                     shape = RoundedCornerShape(8.dp)
@@ -1801,7 +2330,7 @@ fun NetflixPlayerScreen(
 
                     // Center: Play / Pause Button OR Loading Spinner (Do NOT show play/pause while loading)
                     Box(
-                        modifier = Modifier.size(68.dp),
+                        modifier = Modifier.wrapContentSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isLoading) {
@@ -2031,7 +2560,7 @@ fun NetflixPlayerScreen(
 
                             BottomAction(
                                 icon = Icons.Default.HighQuality,
-                                label = if (selectedQuality.startsWith("Auto")) "Quality" else selectedQuality,
+                                label = formatQualityButtonLabel(selectedQuality),
                                 isActive = sheet == SheetType.Quality,
                                 onClick = {
                                     controlsVisible = true
@@ -2106,8 +2635,8 @@ fun NetflixPlayerScreen(
                     GlassWindow(
                         title = "Video Quality",
                         icon = Icons.Default.HighQuality,
-                        width = 330.dp,
-                        maxHeight = 310.dp,
+                        width = 360.dp,
+                        maxHeight = 340.dp,
                         backdrop = sharedBackdrop,
                         onClose = { sheet = SheetType.None }
                     ) {
@@ -2118,10 +2647,34 @@ fun NetflixPlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             qualities.forEach { q ->
+                                val subtitleText = when {
+                                    q == "Auto" -> "Max Quality (Highest Available)"
+                                    else -> {
+                                        val matchedSrc = PlaybackSourcePolicy.selectBestSourceForQuality(
+                                            option = q,
+                                            sources = streamResult?.allSources.orEmpty()
+                                        )
+                                        val subParts = mutableListOf<String>()
+                                        if (matchedSrc != null) {
+                                            if (matchedSrc.rawLabel.isNotBlank()) {
+                                                val info = NxShaExtractor.parseDownloadInfo(matchedSrc.rawLabel)
+                                                if (info.format.isNotBlank()) subParts.add(info.format)
+                                            } else if (matchedSrc.language.isNotBlank() && matchedSrc.language != "Default") {
+                                                subParts.add(matchedSrc.language)
+                                            }
+                                        }
+                                        if (q.contains("•")) {
+                                            subParts.add("SPYTube Direct")
+                                        } else {
+                                            subParts.add("SPYTube Fast Stream")
+                                        }
+                                        subParts.distinct().joinToString(" • ")
+                                    }
+                                }
                                 SheetRow(
                                     text = q,
                                     selected = q == selectedQuality,
-                                    subtitle = if (q == "Auto") "Adaptive Bitrate" else null
+                                    subtitle = subtitleText
                                 ) {
                                     applyQuality(q)
                                     sheet = SheetType.None

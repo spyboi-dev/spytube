@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <style>
-* { margin:0; padding:0; overflow:hidden; background:#0A0A14; }
+* { margin:0; padding:0; overflow:hidden; background:#09090D; }
 body { width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
 #player-wrap {
     position:relative;
@@ -17,11 +17,11 @@ body { width:100vw; height:100vh; display:flex; align-items:center; justify-cont
 }
 #player {
     position:absolute;
-    /* Center the 16:9 iframe and let it overflow/crop */
-    width:178vh; /* 16/9 * 100vh to maintain aspect ratio */
-    height:100vh;
+    /* Overscan slightly so YouTube edge chrome/title strip stays outside hero bounds */
+    width:186vh;
+    height:106vh;
     top:50%; left:50%;
-    transform:translate(-50%,-50%);
+    transform:translate(-50%,-50%) scale(1.22);
     pointer-events:none;
 }
 </style>
@@ -36,6 +36,10 @@ firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
 
 var player;
 var videoId = '';
+var notifiedReady = false;
+var didAutoUnmute = false;
+var playStartedAt = 0;
+var readyTimer = null;
 
 function onYouTubeIframeAPIReady() {
     if (videoId) createPlayer();
@@ -43,7 +47,60 @@ function onYouTubeIframeAPIReady() {
 
 function loadVideoById(id) {
     videoId = id;
+    notifiedReady = false;
+    didAutoUnmute = false;
+    playStartedAt = 0;
+    if (readyTimer) { clearInterval(readyTimer); readyTimer = null; }
     if (typeof YT !== 'undefined' && YT.Player) createPlayer();
+}
+
+function disableCaptions(target) {
+    if (!target) return;
+    try {
+        if (typeof target.unloadModule === 'function') {
+            target.unloadModule('captions');
+            target.unloadModule('cc');
+        }
+        if (typeof target.setOption === 'function') {
+            target.setOption('captions', 'track', {});
+            target.setOption('cc', 'track', {});
+        }
+    } catch (e) {}
+}
+
+function notifyMuteState(target) {
+    try {
+        var muted = (target && typeof target.isMuted === 'function') ? !!target.isMuted() : true;
+        if (Android && typeof Android.onMuteState === 'function') {
+            Android.onMuteState(muted);
+        }
+    } catch (e) {}
+}
+
+function scheduleCleanReveal(target) {
+    if (notifiedReady || readyTimer) return;
+    playStartedAt = Date.now();
+    readyTimer = setInterval(function() {
+        if (notifiedReady) {
+            clearInterval(readyTimer);
+            readyTimer = null;
+            return;
+        }
+        try {
+            var state = target.getPlayerState ? target.getPlayerState() : -1;
+            var elapsed = Date.now() - playStartedAt;
+            var pos = target.getCurrentTime ? target.getCurrentTime() : 0;
+            // Wait until real playback passes YouTube's pre-play PNG + initial overlay (~2.4s)
+            if (state === YT.PlayerState.PLAYING && ((pos >= 2.3 && elapsed >= 2200) || elapsed >= 3600)) {
+                notifiedReady = true;
+                clearInterval(readyTimer);
+                readyTimer = null;
+                disableCaptions(target);
+                notifyMuteState(target);
+                Android.onPlayerReady();
+            }
+        } catch (e) {}
+    }, 150);
 }
 
 function createPlayer() {
@@ -66,18 +123,45 @@ function createPlayer() {
             iv_load_policy: 3,
             disablekb: 1,
             cc_load_policy: 0,
+            cc_lang_pref: 'zxx',
             origin: 'https://www.example.com'
         },
         events: {
             onReady: function(event) {
                 event.target.mute();
+                disableCaptions(event.target);
                 event.target.playVideo();
-                Android.onPlayerReady();
+            },
+            onApiChange: function(event) {
+                disableCaptions(event.target);
             },
             onStateChange: function(event) {
-                if (event.data === YT.PlayerState.ENDED) player.playVideo();
+                if (event.data === YT.PlayerState.PLAYING) {
+                    disableCaptions(event.target);
+                    if (!didAutoUnmute) {
+                        didAutoUnmute = true;
+                        try {
+                            event.target.unMute();
+                            event.target.setVolume(100);
+                        } catch (e) {}
+                        setTimeout(function() {
+                            try {
+                                if (event.target.getPlayerState && event.target.getPlayerState() !== YT.PlayerState.PLAYING) {
+                                    event.target.playVideo();
+                                }
+                            } catch (e) {}
+                            notifyMuteState(event.target);
+                        }, 150);
+                    }
+                    scheduleCleanReveal(event.target);
+                } else if (event.data === YT.PlayerState.BUFFERING) {
+                    disableCaptions(event.target);
+                } else if (event.data === YT.PlayerState.ENDED) {
+                    player.playVideo();
+                }
             },
             onError: function(event) {
+                if (readyTimer) { clearInterval(readyTimer); readyTimer = null; }
                 Android.onPlayerError(event.data);
             }
         }

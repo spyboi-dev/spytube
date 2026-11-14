@@ -64,6 +64,7 @@ import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.safeTopBarPadding
 import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -132,7 +133,7 @@ fun SearchScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .safeTopBarPadding()
     ) {
         // ── Body ─────────────────────────────────────────────────────
         Box(

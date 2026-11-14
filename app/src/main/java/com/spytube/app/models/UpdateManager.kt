@@ -7,100 +7,204 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
+import com.google.gson.JsonParser
+import com.spytube.app.api.DohTunnel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
-
 
 object UpdateManager {
     private const val TAG = "UpdateManager"
 
+    // ── Firebase Remote Config keys ──
     private const val KEY_LATEST_VERSION = "latest_version_code"
-    private const val KEY_LATEST_NAME = "latest_version_name"
+    private const val KEY_LATEST_VERSION_NAME = "latest_version_name"
     private const val KEY_UPDATE_URL = "update_url"
-    private const val KEY_FORCE_MSG = "force_update_message"
-    private const val KEY_IS_FORCE = "is_force_update" // New boolean toggle
+    private const val KEY_UPDATE_MESSAGE = "update_message"
+    private const val KEY_IS_FORCE_UPDATE = "is_force_update"
 
-    private const val DEFAULT_URL = "https://github.com/IM-SPYBOY/SPYTube/releases/latest/download/SPYTube.apk"
-    private const val WEBSITE_URL = "https://spytube.in"
+    // ── Fallback: spytube.in version API ──
+    private const val SPYTUBE_VERSION_API = "https://spytube.in/api/version"
 
-    enum class UpdateState { NO_UPDATE, OPTIONAL_UPDATE, FORCE_UPDATE }
+    // ── Download / website URLs ──
+    private const val DEFAULT_URL = "https://spytube.in/api/download"
+    const val WEBSITE_URL = "https://spytube.in"
+
+    enum class UpdateState {
+        NO_UPDATE,
+        OPTIONAL_UPDATE,
+        FORCE_UPDATE
+    }
 
     data class UpdateInfo(
         val state: UpdateState,
-        val latestVersionName: String = "",
         val updateUrl: String = DEFAULT_URL,
-        val forceMessage: String = ""
+        val forceMessage: String = "A new version of SPYTube is available with important improvements and bug fixes.",
+        val latestVersionName: String = ""
     )
 
-    fun checkForUpdate(context: Context, onResult: (UpdateInfo) -> Unit) {
-        val remoteConfig = FirebaseRemoteConfig.getInstance()
-        val configSettings = FirebaseRemoteConfigSettings.Builder()
-            .setMinimumFetchIntervalInSeconds(0) // Instant fetch for testing
-            .build()
-        remoteConfig.setConfigSettingsAsync(configSettings)
+    // ── Primary: Firebase Remote Config ──
+    private suspend fun checkFirebase(currentVersionName: String, currentVersionCode: Int): UpdateInfo? {
+        return try {
+            val remoteConfig = FirebaseRemoteConfig.getInstance()
+            val configSettings = FirebaseRemoteConfigSettings.Builder()
+                .setMinimumFetchIntervalInSeconds(0)
+                .build()
+            remoteConfig.setConfigSettingsAsync(configSettings).await()
 
-        // Set defaults
-        remoteConfig.setDefaultsAsync(mapOf(
-            KEY_LATEST_VERSION to 1L,
-            KEY_LATEST_NAME to "1.0",
-            KEY_UPDATE_URL to DEFAULT_URL,
-            KEY_FORCE_MSG to "This version is no longer supported. Please update to continue using SPYTube.",
-            KEY_IS_FORCE to false
-        ))
+            val defaults = mapOf(
+                KEY_LATEST_VERSION to 1L,
+                KEY_LATEST_VERSION_NAME to "1.0",
+                KEY_UPDATE_URL to DEFAULT_URL,
+                KEY_UPDATE_MESSAGE to "A new version of SPYTube is available. Please update to continue watching.",
+                KEY_IS_FORCE_UPDATE to false
+            )
+            remoteConfig.setDefaultsAsync(defaults).await()
+            remoteConfig.fetchAndActivate().await()
 
-        remoteConfig.fetchAndActivate().addOnCompleteListener { task ->
-            if (task.isSuccessful) {
-                // Get version as String (e.g. "1.3" or "2.0")
-                val latestVersionReq = remoteConfig.getString(KEY_LATEST_VERSION)
-                val latestName = remoteConfig.getString(KEY_LATEST_NAME)
-                val isForce = remoteConfig.getBoolean(KEY_IS_FORCE)
-                var updateUrl = remoteConfig.getString(KEY_UPDATE_URL)
-                
-                if (updateUrl.isEmpty() || !updateUrl.startsWith("http")) {
-                    updateUrl = DEFAULT_URL
+            val rcCodeRaw = remoteConfig.getString(KEY_LATEST_VERSION).trim().removePrefix("v").removePrefix("V")
+            val rcNameRaw = remoteConfig.getString(KEY_LATEST_VERSION_NAME).trim().removePrefix("v").removePrefix("V")
+            val rcUrlRaw = remoteConfig.getString(KEY_UPDATE_URL).trim()
+            val rcMsgRaw = remoteConfig.getString(KEY_UPDATE_MESSAGE).trim()
+            val rcForce = remoteConfig.getBoolean(KEY_IS_FORCE_UPDATE)
+
+            // Determine the candidate version to compare against
+            val rcCandidateVer = when {
+                rcNameRaw.isNotBlank() && rcNameRaw != "1.0" -> rcNameRaw
+                rcCodeRaw.contains(".") -> rcCodeRaw
+                else -> ""
+            }
+            val rcCodeInt = rcCodeRaw.toIntOrNull() ?: 1
+
+            val hasSemVerUpdate = rcCandidateVer.isNotBlank() && isUpdateAvailable(currentVersionName, rcCandidateVer)
+            val hasCodeUpdate = !rcCodeRaw.contains(".") && rcCodeInt > currentVersionCode
+
+            if (hasSemVerUpdate || hasCodeUpdate) {
+                val bestVersion = if (rcCandidateVer.isNotBlank()) rcCandidateVer else rcCodeRaw
+                val bestUrl = if (rcUrlRaw.isNotBlank()) rcUrlRaw else DEFAULT_URL
+                val bestMsg = rcMsgRaw.ifBlank {
+                    "SPYTube v$bestVersion is available with improvements and bug fixes."
                 }
-                val forceMsg = remoteConfig.getString(KEY_FORCE_MSG)
+                val state = if (rcForce) UpdateState.FORCE_UPDATE else UpdateState.OPTIONAL_UPDATE
 
-                val currentVersionName = getAppVersionName(context)
-                Log.d(TAG, "Current: $currentVersionName, Latest: $latestVersionReq, Force: $isForce")
-
-                val updateAvailable = isUpdateAvailable(currentVersionName, latestVersionReq)
-
-                val state = when {
-                    !updateAvailable -> UpdateState.NO_UPDATE
-                    isForce -> UpdateState.FORCE_UPDATE
-                    else -> UpdateState.OPTIONAL_UPDATE
-                }
-
-                onResult(UpdateInfo(state, latestName, updateUrl, forceMsg))
+                Log.i(TAG, "Firebase: update found — current=$currentVersionName, latest=$bestVersion, force=$rcForce")
+                UpdateInfo(
+                    state = state,
+                    updateUrl = bestUrl,
+                    forceMessage = bestMsg,
+                    latestVersionName = bestVersion
+                )
             } else {
-                Log.e(TAG, "Remote config fetch failed", task.exception)
-                onResult(UpdateInfo(UpdateState.NO_UPDATE))
+                Log.i(TAG, "Firebase: no update — current=$currentVersionName, remote=$rcCandidateVer/$rcCodeRaw")
+                UpdateInfo(UpdateState.NO_UPDATE)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase Remote Config failed: ${e.message}")
+            null // null = Firebase failed, try fallback
+        }
+    }
+
+    // ── Fallback: spytube.in/api/version JSON ──
+    private fun checkSpyTubeApi(currentVersionName: String, currentVersionCode: Int): UpdateInfo? {
+        return try {
+            val req = Request.Builder()
+                .url(SPYTUBE_VERSION_API)
+                .header("User-Agent", "SPYTube-Android")
+                .build()
+            val body = DohTunnel.client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                res.body?.string() ?: return null
+            }
+            val json = JsonParser.parseString(body).asJsonObject
+
+            val apiVersionName = json.get("latest_version_name")?.asString?.trim()?.removePrefix("v")?.removePrefix("V") ?: ""
+            val apiVersionCode = json.get("latest_version_code")?.asInt ?: 1
+            val apiUrl = json.get("update_url")?.asString?.trim() ?: DEFAULT_URL
+            val apiMsg = json.get("update_message")?.asString?.trim() ?: ""
+            val apiForce = json.get("is_force_update")?.asBoolean ?: false
+
+            val hasSemVerUpdate = apiVersionName.isNotBlank() && isUpdateAvailable(currentVersionName, apiVersionName)
+            val hasCodeUpdate = apiVersionCode > currentVersionCode
+
+            if (hasSemVerUpdate || hasCodeUpdate) {
+                val bestVersion = apiVersionName.ifBlank { "$apiVersionCode" }
+                val bestMsg = apiMsg.ifBlank {
+                    "SPYTube v$bestVersion is available with improvements and bug fixes."
+                }
+                val state = if (apiForce) UpdateState.FORCE_UPDATE else UpdateState.OPTIONAL_UPDATE
+
+                Log.i(TAG, "SpyTube API: update found — current=$currentVersionName, latest=$bestVersion, force=$apiForce")
+                UpdateInfo(
+                    state = state,
+                    updateUrl = apiUrl,
+                    forceMessage = bestMsg,
+                    latestVersionName = bestVersion
+                )
+            } else {
+                Log.i(TAG, "SpyTube API: no update — current=$currentVersionName, remote=$apiVersionName/$apiVersionCode")
+                UpdateInfo(UpdateState.NO_UPDATE)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SpyTube API version check failed: ${e.message}")
+            null
+        }
+    }
+
+    // ── Public entry point ──
+    fun checkForUpdate(context: Context, onResult: (UpdateInfo) -> Unit) {
+        val currentVersionName = getAppVersionName(context)
+        val currentVersionCode = getAppVersionCode(context)
+
+        CoroutineScope(Dispatchers.IO).launch {
+            // 1. Try Firebase Remote Config (primary)
+            var result = checkFirebase(currentVersionName, currentVersionCode)
+
+            // 2. If Firebase failed entirely (null), fallback to spytube.in/api/version
+            if (result == null) {
+                Log.i(TAG, "Firebase failed — falling back to spytube.in/api/version")
+                result = checkSpyTubeApi(currentVersionName, currentVersionCode)
+            }
+
+            // 3. If everything failed, assume no update
+            val finalInfo = result ?: UpdateInfo(UpdateState.NO_UPDATE)
+
+            withContext(Dispatchers.Main) {
+                onResult(finalInfo)
             }
         }
     }
 
+    // ── Semver comparison ──
     private fun isUpdateAvailable(current: String, latest: String): Boolean {
-        if (latest.isBlank()) return false
-        val currentParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-        val latestParts = latest.split(".").map { it.toIntOrNull() ?: 0 }
-        val length = maxOf(currentParts.size, latestParts.size)
+        try {
+            val cleanCurrent = current.trim().removePrefix("v").removePrefix("V")
+            val cleanLatest = latest.trim().removePrefix("v").removePrefix("V")
+            val currentParts = cleanCurrent.split(".").map { it.toIntOrNull() ?: 0 }
+            val latestParts = cleanLatest.split(".").map { it.toIntOrNull() ?: 0 }
+            val length = maxOf(currentParts.size, latestParts.size)
 
-        for (i in 0 until length) {
-            val c = if (i < currentParts.size) currentParts[i] else 0
-            val l = if (i < latestParts.size) latestParts[i] else 0
-            if (l > c) return true
-            if (l < c) return false
+            for (i in 0 until length) {
+                val c = if (i < currentParts.size) currentParts[i] else 0
+                val l = if (i < latestParts.size) latestParts[i] else 0
+                if (l > c) return true
+                if (l < c) return false
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error comparing versions: $current vs $latest", e)
         }
         return false
     }
 
+    // ── Download & Install APK ──
     fun downloadAndInstall(context: Context, url: String, onDownloadFinished: (Boolean) -> Unit) {
-        // Validate URL before passing to DownloadManager
         val safeUrl = if (url.startsWith("http")) url else DEFAULT_URL
 
         try {
@@ -108,8 +212,7 @@ object UpdateManager {
 
             val fileName = "SPYTube-update.apk"
             val subPath = "updates/$fileName"
-            
-            // Clean up old file
+
             val file = File(context.getExternalFilesDir(null), subPath)
             if (file.exists()) file.delete()
 
@@ -124,22 +227,20 @@ object UpdateManager {
             val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val downloadId = manager.enqueue(request)
 
-            // Listen for download completion
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: Intent) {
                     val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
                     if (id == downloadId) {
                         ctx.unregisterReceiver(this)
-                        
+
                         val query = DownloadManager.Query().setFilterById(downloadId)
                         val cursor = manager.query(query)
-                        
+
                         if (cursor.moveToFirst()) {
                             val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                             val status = cursor.getInt(statusIndex)
-                            
+
                             if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                // Verify file exists
                                 val downloadFile = File(context.getExternalFilesDir(null), subPath)
                                 if (downloadFile.exists()) {
                                     installApk(ctx, downloadFile)
@@ -156,8 +257,8 @@ object UpdateManager {
                                 onDownloadFinished(false)
                             }
                         } else {
-                             android.widget.Toast.makeText(ctx, "Download status unknown", android.widget.Toast.LENGTH_SHORT).show()
-                             onDownloadFinished(false)
+                            android.widget.Toast.makeText(ctx, "Download status unknown", android.widget.Toast.LENGTH_SHORT).show()
+                            onDownloadFinished(false)
                         }
                         cursor.close()
                     }
@@ -180,7 +281,6 @@ object UpdateManager {
             Log.e(TAG, "Download failed", e)
             android.widget.Toast.makeText(context, "Download failed.", android.widget.Toast.LENGTH_LONG).show()
             onDownloadFinished(false)
-            // Fallback removed as per user request
         }
     }
 

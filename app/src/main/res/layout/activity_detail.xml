@@ -1,197 +1,149 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0A0A14">
-
-    <com.google.android.material.appbar.AppBarLayout
-        android:id="@+id/appbar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#00000000"
-        app:elevation="0dp">
-
-        <com.google.android.material.appbar.CollapsingToolbarLayout
-            android:layout_width="match_parent"
-            android:layout_height="300dp"
-            app:layout_scrollFlags="scroll|exitUntilCollapsed"
-            app:contentScrim="#E60A0A14">
-
-            <!-- Hero media container — backdrop + trailer overlay -->
-            <FrameLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                app:layout_collapseMode="parallax"
-                app:layout_collapseParallaxMultiplier="0.4">
-
-                <!-- Static backdrop (always visible as fallback) -->
-                <ImageView
-                    android:id="@+id/backdrop"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:scaleType="centerCrop" />
-
-                <!-- YouTube trailer WebView (hidden by default) -->
-                <WebView
-                    android:id="@+id/trailer_webview"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:visibility="gone" />
-
-                <!-- Mute/Unmute toggle -->
-                <ImageView
-                    android:id="@+id/btn_mute"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:layout_gravity="top|end"
-                    android:layout_marginEnd="12dp"
-                    android:layout_marginTop="60dp"
-                    android:padding="8dp"
-                    android:background="@drawable/btn_circle_glass"
-                    android:src="@android:drawable/ic_lock_silent_mode_off"
-                    android:scaleType="fitCenter"
-                    android:contentDescription="Mute"
-                    android:visibility="gone" />
-
-            </FrameLayout>
-
-            <!-- Bottom gradient for seamless blend -->
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="140dp"
-                android:layout_gravity="bottom"
-                android:background="@drawable/hero_gradient_bottom" />
-
-            <!-- Title Logo overlay — AFTER gradient so it draws on top -->
-            <ImageView
-                android:id="@+id/title_logo"
-                android:layout_width="120dp"
-                android:layout_height="36dp"
-                android:layout_gravity="bottom|start"
-                android:layout_marginStart="20dp"
-                android:layout_marginBottom="65dp"
-                android:scaleType="fitStart"
-                android:adjustViewBounds="true"
-                android:visibility="gone" />
-
-            <!-- Meta: rating · year · type — on top of gradient -->
-            <TextView
-                android:id="@+id/meta"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom|start"
-                android:layout_marginStart="20dp"
-                android:layout_marginBottom="45dp"
-                android:textColor="#CCCCCC"
-                android:textSize="12sp"
-                android:letterSpacing="-0.01"
-                android:shadowColor="#88000000"
-                android:shadowRadius="4" />
-
-            <androidx.appcompat.widget.Toolbar
-                android:id="@+id/toolbar"
-                android:layout_width="match_parent"
-                android:layout_height="?attr/actionBarSize"
-                app:layout_collapseMode="pin"
-                app:navigationIcon="@drawable/ic_back" />
-
-        </com.google.android.material.appbar.CollapsingToolbarLayout>
-
-    </com.google.android.material.appbar.AppBarLayout>
+    android:background="#09090D">
 
     <androidx.core.widget.NestedScrollView
+        android:id="@+id/detail_scroll"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:layout_behavior="@string/appbar_scrolling_view_behavior"
-        app:behavior_overlapTop="60dp"
+        android:background="#09090D"
         android:overScrollMode="never"
         android:clipToPadding="false">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <!-- Title Text (for non-logo titles) -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingHorizontal="20dp"
-                android:paddingTop="0dp">
-
-                <TextView
-                    android:id="@+id/title"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="#FFFFFF"
-                    android:textSize="24sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="-0.03" />
-
-            </LinearLayout>
-
-            <!-- Content below title gets solid background to hide trailer on scroll -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="#0A0A14"
-                android:paddingTop="6dp"
-                android:paddingBottom="120dp">
+            android:orientation="vertical"
+            android:background="#09090D"
+            android:paddingBottom="124dp">
 
             <!-- ════════════════════════════════════════ -->
-            <!-- PLAY + MY LIST — Centered compact row   -->
+            <!-- HERO STAGE (Scrolls cleanly like webapp) -->
+            <!-- ════════════════════════════════════════ -->
+            <FrameLayout
+                android:id="@+id/hero_stage"
+                android:layout_width="match_parent"
+                android:layout_height="400dp">
+
+                <!-- Static backdrop (always visible initially and on trailer fallback) -->
+                <ImageView
+                    android:id="@+id/backdrop"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop" />
+
+                <!-- YouTube trailer WebView (crossfades in when ready) -->
+                <WebView
+                    android:id="@+id/trailer_webview"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <!-- Bottom seamless fade into #09090D void -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="210dp"
+                    android:layout_gravity="bottom"
+                    android:background="@drawable/hero_detail_scrim" />
+
+                <!-- Title / Logo + Inline Metadata grouped over hero bottom scrim (matches webapp) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="20dp"
+                    android:paddingBottom="16dp">
+
+                    <ImageView
+                        android:id="@+id/title_logo"
+                        android:layout_width="220dp"
+                        android:layout_height="wrap_content"
+                        android:maxHeight="64dp"
+                        android:scaleType="fitStart"
+                        android:adjustViewBounds="true"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/title"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="#FFFFFF"
+                        android:textSize="28sp"
+                        android:textStyle="bold"
+                        android:letterSpacing="-0.03"
+                        android:maxLines="2"
+                        android:ellipsize="end"
+                        android:shadowColor="#99000000"
+                        android:shadowRadius="8" />
+
+                    <LinearLayout
+                        android:id="@+id/meta_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginTop="10dp" />
+
+                </LinearLayout>
+
+            </FrameLayout>
+
+            <!-- ════════════════════════════════════════ -->
+            <!-- ACTION ROW: Play Pill + Glass Download   -->
             <!-- ════════════════════════════════════════ -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:gravity="center"
-                android:layout_marginTop="6dp">
+                android:gravity="center_vertical"
+                android:paddingHorizontal="20dp">
 
-                <!-- Play Button — Compact Pill -->
                 <Button
                     android:id="@+id/btn_play"
-                    android:layout_width="160dp"
-                    android:layout_height="44dp"
+                    android:layout_width="164dp"
+                    android:layout_height="46dp"
                     android:background="@drawable/btn_play_premium"
                     android:text="▶  Play"
+                    android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="16sp"
+                    android:textSize="15sp"
                     android:textStyle="bold"
                     android:elevation="0dp"
                     android:stateListAnimator="@null"
                     app:backgroundTint="@null" />
 
-                <!-- Download button -->
                 <ImageView
                     android:id="@+id/btn_download"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="14dp"
-                    android:background="@drawable/btn_circle_glass"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/glisse_pill_glass"
                     android:src="@drawable/ic_download_arrow"
                     android:padding="12dp"
+                    android:clickable="true"
+                    android:focusable="true"
                     android:contentDescription="Download"
                     android:scaleType="fitCenter" />
 
             </LinearLayout>
 
-
-
             <!-- ════════════════════════════════════════ -->
             <!-- GENRE CHIPS                              -->
             <!-- ════════════════════════════════════════ -->
             <HorizontalScrollView
+                android:id="@+id/genre_scroll"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="18dp"
                 android:paddingHorizontal="20dp"
                 android:scrollbars="none"
                 android:clipToPadding="false"
-                android:overScrollMode="never">
+                android:overScrollMode="never"
+                android:visibility="gone">
                 <LinearLayout
                     android:id="@+id/genre_chips_container"
                     android:layout_width="wrap_content"
@@ -200,7 +152,7 @@
             </HorizontalScrollView>
 
             <!-- ════════════════════════════════════════ -->
-            <!-- SYNOPSIS                                 -->
+            <!-- EXPANDABLE SYNOPSIS                      -->
             <!-- ════════════════════════════════════════ -->
             <TextView
                 android:id="@+id/overview"
@@ -208,18 +160,34 @@
                 android:layout_height="wrap_content"
                 android:paddingHorizontal="20dp"
                 android:layout_marginTop="16dp"
-                android:textColor="#B3B3CC"
+                android:textColor="#C4C4D4"
                 android:textSize="15sp"
+                android:maxLines="3"
+                android:ellipsize="end"
                 android:letterSpacing="-0.01"
-                android:lineSpacingMultiplier="1.47" />
+                android:lineSpacingMultiplier="1.45" />
+
+            <TextView
+                android:id="@+id/btn_overview_toggle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="20dp"
+                android:paddingVertical="6dp"
+                android:text="More"
+                android:textColor="#E50914"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:clickable="true"
+                android:focusable="true"
+                android:visibility="gone" />
 
             <!-- Separator -->
             <View
                 android:layout_width="match_parent"
                 android:layout_height="0.5dp"
                 android:layout_marginHorizontal="20dp"
-                android:layout_marginTop="24dp"
-                android:background="#0FFFFFFF" />
+                android:layout_marginTop="20dp"
+                android:background="#14FFFFFF" />
 
             <!-- ════════════════════════════════════════ -->
             <!-- EPISODES (TV Only)                       -->
@@ -233,7 +201,7 @@
                 android:layout_marginTop="20dp"
                 android:visibility="gone">
 
-                <!-- Header: Episodes + Season Dropdown -->
+                <!-- Header: Episodes + Glass Season Dropdown -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -266,16 +234,16 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Season 1"
-                            android:textColor="#CCCCDD"
+                            android:textColor="#EAEAF2"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="4dp"
+                            android:layout_marginStart="5dp"
                             android:text="▾"
-                            android:textColor="#666680"
+                            android:textColor="#9A9AB2"
                             android:textSize="13sp" />
 
                     </LinearLayout>
@@ -288,25 +256,25 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
 
-            </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0.5dp"
+                    android:layout_marginTop="20dp"
+                    android:background="#14FFFFFF" />
 
-            <!-- Separator -->
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="0.5dp"
-                android:layout_marginHorizontal="20dp"
-                android:layout_marginTop="20dp"
-                android:background="#0FFFFFFF" />
+            </LinearLayout>
 
             <!-- ════════════════════════════════════════ -->
             <!-- CAST                                     -->
             <!-- ════════════════════════════════════════ -->
             <LinearLayout
+                android:id="@+id/cast_section"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:layout_marginTop="20dp"
-                android:paddingHorizontal="20dp">
+                android:paddingHorizontal="20dp"
+                android:visibility="gone">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -323,15 +291,14 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:clipToPadding="false" />
-            </LinearLayout>
 
-            <!-- Separator -->
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="0.5dp"
-                android:layout_marginHorizontal="20dp"
-                android:layout_marginTop="20dp"
-                android:background="#0FFFFFFF" />
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0.5dp"
+                    android:layout_marginTop="20dp"
+                    android:background="#14FFFFFF" />
+
+            </LinearLayout>
 
             <!-- ════════════════════════════════════════ -->
             <!-- MORE LIKE THIS                           -->
@@ -360,11 +327,65 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:clipToPadding="false" />
-            </LinearLayout> <!-- End of similar_container -->
 
-            </LinearLayout> <!-- End of solid background wrapper block -->
+            </LinearLayout>
 
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+    <!-- Fixed top subtle vignette so status bar & floating glass buttons stay legible at scroll=0 -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="112dp"
+        android:layout_gravity="top"
+        android:background="@drawable/hero_detail_top_scrim" />
+
+    <!-- Scroll-activated dark header backdrop so scrolled text fades cleanly under Back/Mute pills -->
+    <View
+        android:id="@+id/sticky_header_bg"
+        android:layout_width="match_parent"
+        android:layout_height="128dp"
+        android:layout_gravity="top"
+        android:alpha="0"
+        android:background="@drawable/detail_sticky_header_scrim" />
+
+    <!-- Fixed floating top bar: Glissé Liquid Glass Back & Mute/Unmute circular pills -->
+    <FrameLayout
+        android:id="@+id/hero_top_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="40dp"
+        android:paddingBottom="10dp">
+
+        <ImageView
+            android:id="@+id/btn_back"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="top|start"
+            android:background="@drawable/glisse_pill_glass"
+            android:src="@drawable/ic_back_chevron"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="Back" />
+
+        <ImageView
+            android:id="@+id/btn_mute"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="top|end"
+            android:background="@drawable/glisse_pill_glass"
+            android:src="@drawable/ic_volume_off"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="Mute"
+            android:visibility="gone" />
+
+    </FrameLayout>
+
+</FrameLayout>

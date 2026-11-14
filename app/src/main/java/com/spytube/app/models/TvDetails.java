@@ -10,8 +10,26 @@ public class TvDetails {
     @SerializedName("name")
     public String name;
 
+    @SerializedName("overview")
+    public String overview;
+
+    @SerializedName("first_air_date")
+    public String firstAirDate;
+
+    @SerializedName("backdrop_path")
+    public String backdropPath;
+
+    @SerializedName("poster_path")
+    public String posterPath;
+
+    @SerializedName("vote_average")
+    public double voteAverage;
+
     @SerializedName("number_of_seasons")
     public int numberOfSeasons;
+
+    @SerializedName("genres")
+    public List<MovieDetails.Genre> genres;
 
     @SerializedName("seasons")
     public List<Season> seasons;

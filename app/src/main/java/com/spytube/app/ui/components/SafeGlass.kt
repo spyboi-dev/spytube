@@ -6,8 +6,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
@@ -17,6 +21,8 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 
 enum class GlassMaterial(
     val surfaceColor: Color,
@@ -72,11 +78,21 @@ fun Modifier.safeGlass(
     height: Dp? = null,
     material: GlassMaterial = GlassMaterial.Chrome,
     surfaceColor: Color = material.surfaceColor,
+    surfaceBrush: Brush? = null,
     blurRadius: Dp = material.blurRadius,
     lensHeight: Dp = material.lensHeight,
     lensAmount: Dp = material.lensAmount,
+    highlight: (() -> Highlight?)? = null,
+    innerShadow: (() -> InnerShadow?)? = null,
+    convexScale: Float = 1f,
+    parallaxOffset: Offset = Offset.Zero,
+    drawSurface: (DrawScope.() -> Unit)? = null,
     onDrawSurface: () -> Unit = {}
 ): Modifier {
+    val defaultHighlight = if (material.useHighlight) Highlight.Default else null
+    val defaultInnerShadow = if (material.useInnerShadow) InnerShadow.Default else null
+    val hasOpticalTransform = convexScale != 1f || parallaxOffset != Offset.Zero
+
     return this
         .then(if (width != null) Modifier.width(width) else Modifier)
         .then(if (height != null) Modifier.height(height) else Modifier)
@@ -84,14 +100,43 @@ fun Modifier.safeGlass(
             backdrop = backdrop,
             shape = { shape },
             effects = {
-                // True iOS UIBlurEffectStyle.dark: High blur (colorful clouds, no sharp edges), MAX vibrancy
-                vibrancy()
+                // Optical blur + vibrancy (API 31+) and spherical chromatic lens (API 33+)
+                if (material.useVibrancy) {
+                    vibrancy()
+                }
                 blur(blurRadius.toPx())
-                lens(lensHeight.toPx(), lensAmount.toPx())
+                lens(
+                    refractionHeight = lensHeight.toPx(),
+                    refractionAmount = lensAmount.toPx(),
+                    depthEffect = material.useSpherical,
+                    chromaticAberration = material.useChromaticAberration
+                )
+            },
+            highlight = { highlight?.invoke() ?: defaultHighlight },
+            innerShadow = { innerShadow?.invoke() ?: defaultInnerShadow },
+            onDrawBackdrop = if (hasOpticalTransform) {
+                { drawBackdropLayer ->
+                    withTransform({
+                        if (parallaxOffset != Offset.Zero) {
+                            translate(left = parallaxOffset.x, top = parallaxOffset.y)
+                        }
+                        if (convexScale != 1f) {
+                            scale(scaleX = convexScale, scaleY = convexScale, pivot = center)
+                        }
+                    }) {
+                        drawBackdropLayer()
+                    }
+                }
+            } else {
+                { drawBackdropLayer -> drawBackdropLayer() }
             },
             onDrawSurface = {
-                // Draw the tinted surface for readability (per official tutorial)
-                drawRect(surfaceColor)
+                if (surfaceBrush != null) {
+                    drawRect(brush = surfaceBrush)
+                } else {
+                    drawRect(surfaceColor)
+                }
+                drawSurface?.invoke(this)
                 onDrawSurface()
             }
         )

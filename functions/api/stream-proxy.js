@@ -165,7 +165,7 @@ async function resolveHubCloudRaw(inputUrl) {
 export async function onRequest(context) {
   const { request } = context;
   const url = new URL(request.url);
-  const targetUrl = url.searchParams.get('url');
+  let targetUrl = url.searchParams.get('url');
   const referer = url.searchParams.get('ref') || 'https://gamerxyt.com/';
 
   if (!targetUrl) {
@@ -202,18 +202,11 @@ export async function onRequest(context) {
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
         });
       }
-      if (
-        url.searchParams.get('dl') ||
-        /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(resolvedDirect)
-      ) {
+      if (url.searchParams.get('dl')) {
         return Response.redirect(resolvedDirect, 302);
       }
-      const proxyRedirectUrl = new URL('/api/stream-proxy', url.origin);
-      proxyRedirectUrl.searchParams.set('url', resolvedDirect);
-      proxyRedirectUrl.searchParams.set('ref', 'https://gamerxyt.com/');
-      return Response.redirect(proxyRedirectUrl.toString(), 302);
-    }
-    if (url.searchParams.get('resolve')) {
+      targetUrl = resolvedDirect;
+    } else if (url.searchParams.get('resolve')) {
       return new Response(JSON.stringify({ directUrl: null }), {
         status: 404,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -226,17 +219,15 @@ export async function onRequest(context) {
     });
   }
 
-  // Direct 302 redirect to Cloudflare R2 / Google Cloud Storage / Google Video Downloads signed URLs so <video> Range seeks run at native edge speed
-  if (/cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl)) {
-    return Response.redirect(targetUrl, 302);
-  }
-
   const range = request.headers.get('range');
+  const isDirectCloudOrigin = /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl);
   const headers = {
     'User-Agent': USER_AGENT,
-    'Referer': referer,
-    'Origin': new URL(referer).origin
   };
+  if (!isDirectCloudOrigin) {
+    headers['Referer'] = referer;
+    try { headers['Origin'] = new URL(referer).origin; } catch {}
+  }
   if (range) headers['Range'] = range;
 
   try {
@@ -249,18 +240,76 @@ export async function onRequest(context) {
     responseHeaders.set('Access-Control-Allow-Origin', '*');
     responseHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
     responseHeaders.set('Accept-Ranges', 'bytes');
+    if (range) {
+      responseHeaders.set('Cache-Control', 'public, max-age=604800, s-maxage=604800');
+    }
 
     // Remove any restrictive security headers from upstream
     responseHeaders.delete('x-frame-options');
     responseHeaders.delete('content-security-policy');
+
+    // If this is an HLS playlist (.m3u8), rewrite all segment and sub-playlist URLs through /api/stream-proxy
+    const rawCt = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    const looksLikeM3u8 = rawCt.includes('mpegurl') || /\.m3u8(\?|$)/i.test(targetUrl);
+    if (looksLikeM3u8 && upstreamRes.ok) {
+      const text = await upstreamRes.text();
+      if (text.trimStart().startsWith('#EXTM3U')) {
+        const proxyOrigin = url.origin;
+        const wrapProxy = (rawUri) => {
+          try {
+            const abs = new URL(rawUri, targetUrl).toString();
+            return `${proxyOrigin}/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}`;
+          } catch {
+            return rawUri;
+          }
+        };
+        const rewritten = text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${wrapProxy(uri)}"`);
+            }
+            return wrapProxy(trimmed);
+          })
+          .join('\n');
+
+        responseHeaders.set('content-type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        responseHeaders.delete('content-length');
+        responseHeaders.delete('content-encoding');
+        return new Response(rewritten, {
+          status: upstreamRes.status,
+          statusText: upstreamRes.statusText,
+          headers: responseHeaders
+        });
+      }
+      return new Response(text, {
+        status: upstreamRes.status,
+        statusText: upstreamRes.statusText,
+        headers: responseHeaders
+      });
+    }
 
     // When streaming into <video>, remove attachment disposition and ensure playable video MIME type
     if (!url.searchParams.get('dl')) {
       responseHeaders.delete('content-disposition');
       const ct = (responseHeaders.get('content-type') || '').toLowerCase();
       if (!ct || ct.includes('octet-stream')) {
-        responseHeaders.set('content-type', 'video/mp4');
+        if (/\.ts(\?|$)/i.test(targetUrl) || targetUrl.includes('segment.ts')) {
+          responseHeaders.set('content-type', 'video/mp2t');
+        } else {
+          responseHeaders.set('content-type', 'video/mp4');
+        }
       }
+    }
+
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: upstreamRes.status,
+        statusText: upstreamRes.statusText,
+        headers: responseHeaders
+      });
     }
 
     return new Response(upstreamRes.body, {

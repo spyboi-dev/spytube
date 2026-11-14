@@ -12,9 +12,16 @@ android {
         applicationId "com.spytube.app"
         minSdk 24
         targetSdk 36
-        versionCode 7
-        versionName "1.6"
+        versionCode 8
+        versionName "1.7"
         multiDexEnabled true
+
+        // ── Auto-generated string resources for version info ──
+        // Access in Kotlin:  context.getString(R.string.app_version_name)
+        // These stay in sync with versionCode/versionName automatically.
+        // See BUILD.md for the full release checklist.
+        resValue "string", "app_version_name", versionName
+        resValue "string", "app_version_code", "${versionCode}"
     }
 
     // Supply release signing details through environment variables or the
@@ -47,8 +54,11 @@ android {
 
     buildTypes {
         debug {
-            // Use Android's default debug signing key, not the release key.
+            // Keep debug signed with the same v1.0 release keystore when configured so Play Protect/upgrades match.
             debuggable true
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
         release {
             minifyEnabled true
@@ -66,6 +76,7 @@ android {
     buildFeatures {
         viewBinding true
         compose true
+        resValues true
     }
 
     aaptOptions {
@@ -128,10 +139,12 @@ dependencies {
     implementation 'com.google.android.flexbox:flexbox:3.0.0'
 
     // ExoPlayer (Media3) for video
-    implementation 'androidx.media3:media3-exoplayer:1.4.0'
-    implementation 'androidx.media3:media3-ui:1.4.0'
-    implementation 'androidx.media3:media3-exoplayer-hls:1.4.0'
-    implementation 'androidx.media3:media3-exoplayer-dash:1.4.0'
+    def media3_version = "1.5.0"
+    implementation "androidx.media3:media3-exoplayer:$media3_version"
+    implementation "androidx.media3:media3-ui:$media3_version"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3_version"
+    implementation "androidx.media3:media3-exoplayer-dash:$media3_version"
+    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1'
 
     // Firebase
     implementation platform('com.google.firebase:firebase-bom:34.9.0')

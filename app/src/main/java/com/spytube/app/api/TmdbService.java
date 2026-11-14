@@ -2,6 +2,7 @@ package com.spytube.app.api;
 
 import com.spytube.app.models.CreditsResponse;
 import com.spytube.app.models.ImagesResponse;
+import com.spytube.app.models.MovieDetails;
 import com.spytube.app.models.TmdbResponse;
 import com.spytube.app.models.TvDetails;
 
@@ -66,6 +67,12 @@ public interface TmdbService {
             @Query("api_key") String apiKey,
             @Query("with_genres") String genres,
             @Query("sort_by") String sortBy
+    );
+
+    @GET("movie/{movie_id}")
+    Call<MovieDetails> getMovieDetails(
+            @Path("movie_id") int movieId,
+            @Query("api_key") String apiKey
     );
 
     @GET("tv/{tv_id}")

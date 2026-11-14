@@ -13,12 +13,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.Toolbar;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.bumptech.glide.Glide;
 import com.spytube.app.api.ApiClient;
 import com.spytube.app.api.TmdbService;
 import com.spytube.app.models.MediaItem;
+import com.spytube.app.models.MovieDetails;
 import com.spytube.app.models.TvDetails;
 
 import retrofit2.Call;
@@ -30,8 +33,16 @@ public class DetailActivity extends AppCompatActivity {
     private MediaItem media;
     private int selectedSeason = 1;
     private int selectedEpisode = 1;
+    private int movieRuntime = 0;
+    private int tvSeasonsCount = 0;
+    private boolean overviewExpanded = false;
     private TmdbService tmdbService;
     private LinearLayout episodesContainer;
+    private LinearLayout metaContainer;
+    private LinearLayout genreChipsContainer;
+    private View genreScroll;
+    private TextView overviewView;
+    private TextView overviewToggle;
     private android.webkit.WebView trailerWebView;
     private boolean isMuted = true;
     private java.util.List<com.spytube.app.models.SeasonDetailResponse.Episode> currentSeasonEpisodes;
@@ -49,16 +60,15 @@ public class DetailActivity extends AppCompatActivity {
             return kotlin.Unit.INSTANCE;
         });
 
-        // Modern fullscreen immersive edge-to-edge
-        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+        com.spytube.app.ui.theme.SystemUiHelper.hideStatusBar(getWindow());
+    }
 
-        // Optional: Ensure light/dark icon contrast depending on your theme needs
-        androidx.core.view.WindowInsetsControllerCompat windowInsetsController =
-                androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        windowInsetsController.setAppearanceLightStatusBars(false); // White icons on dark imagery
-        windowInsetsController.setAppearanceLightNavigationBars(false);
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            com.spytube.app.ui.theme.SystemUiHelper.hideStatusBar(getWindow());
+        }
     }
 
     public void startAppLogic() {
@@ -75,6 +85,18 @@ public class DetailActivity extends AppCompatActivity {
         }
 
         if (media == null) {
+            String tmdbId = getIntent().getStringExtra("id");
+            if (tmdbId != null && !tmdbId.isEmpty()) {
+                media = new MediaItem();
+                try { media.id = Integer.parseInt(tmdbId); } catch (Exception ignored) {}
+                media.title = getIntent().getStringExtra("title");
+                media.name = getIntent().getStringExtra("name");
+                media.mediaType = getIntent().getStringExtra("media_type");
+                media.posterPath = getIntent().getStringExtra("poster_path");
+            }
+        }
+
+        if (media == null) {
             Toast.makeText(this, "Content not found", Toast.LENGTH_SHORT).show();
             finish();
             return;
@@ -85,47 +107,61 @@ public class DetailActivity extends AppCompatActivity {
     }
 
     private void initViews() {
-        Toolbar toolbar = findViewById(R.id.toolbar);
-        toolbar.setNavigationOnClickListener(v -> finish());
+        View heroTopBar = findViewById(R.id.hero_top_bar);
+        View stickyHeaderBg = findViewById(R.id.sticky_header_bg);
+        androidx.core.widget.NestedScrollView detailScroll = findViewById(R.id.detail_scroll);
+        ImageView btnBack = findViewById(R.id.btn_back);
+        if (btnBack != null) {
+            btnBack.setOnClickListener(v -> finish());
+        }
+        if (heroTopBar != null) {
+            final int padH = dpToPx(16);
+            final int padB = dpToPx(10);
+            ViewCompat.setOnApplyWindowInsetsListener(heroTopBar, (v, insets) -> {
+                Insets bars = insets.getInsets(
+                        WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout());
+                int topPad = Math.max(dpToPx(14), bars.top + dpToPx(8));
+                v.setPadding(padH, topPad, padH, padB);
+                if (stickyHeaderBg != null) {
+                    android.view.ViewGroup.LayoutParams lp = stickyHeaderBg.getLayoutParams();
+                    lp.height = topPad + dpToPx(64);
+                    stickyHeaderBg.setLayoutParams(lp);
+                }
+                return insets;
+            });
+            ViewCompat.requestApplyInsets(heroTopBar);
+        }
+        if (detailScroll != null && stickyHeaderBg != null) {
+            final float fadeRange = dpToPx(180);
+            detailScroll.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener)
+                    (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                        float alpha = Math.max(0f, Math.min(1f, scrollY / fadeRange));
+                        stickyHeaderBg.setAlpha(alpha);
+                    });
+        }
 
         ImageView backdrop = findViewById(R.id.backdrop);
         TextView title = findViewById(R.id.title);
-        TextView meta = findViewById(R.id.meta);
-        TextView overview = findViewById(R.id.overview);
+        metaContainer = findViewById(R.id.meta_container);
+        overviewView = findViewById(R.id.overview);
+        overviewToggle = findViewById(R.id.btn_overview_toggle);
         Button btnPlay = findViewById(R.id.btn_play);
         LinearLayout seasonContainer = findViewById(R.id.season_container);
         episodesContainer = findViewById(R.id.episodes_container);
+        genreScroll = findViewById(R.id.genre_scroll);
+        genreChipsContainer = findViewById(R.id.genre_chips_container);
 
         title.setText(media.getDisplayTitle());
-
-        // Build premium meta line with colored rating
-        String rating = media.getRating();
-        String year = media.getYear();
-        String type = media.getMediaTypeLabel();
-        String metaStr = "";
-        if (rating != null && !rating.isEmpty()) metaStr += "★ " + rating;
-        if (year != null && !year.isEmpty()) metaStr += "   " + year;
-        if (type != null && !type.isEmpty()) metaStr += "   " + type;
-
-        android.text.SpannableString metaSpan = new android.text.SpannableString(metaStr);
-        // Color the rating part green
-        int ratingEnd = metaStr.indexOf("   ");
-        if (ratingEnd > 0) {
-            double ratingVal = 0;
-            try { ratingVal = Double.parseDouble(rating); } catch (Exception ignored) {}
-            int ratingColor = ratingVal >= 7.0 ? 0xFF46D369 : ratingVal >= 5.0 ? 0xFFFFB84D : 0xFFFF6B6B;
-            metaSpan.setSpan(new android.text.style.ForegroundColorSpan(ratingColor),
-                    0, ratingEnd, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        meta.setText(metaSpan);
-        overview.setText(media.overview != null ? media.overview : "No description available.");
+        renderMetaRow();
+        bindSynopsis(media.overview);
 
         String backdropUrl = media.backdropPath != null
-                ? "https://image.tmdb.org/t/p/original" + media.backdropPath : null;
+                ? "https://image.tmdb.org/t/p/w1280" + media.backdropPath
+                : (media.posterPath != null ? "https://image.tmdb.org/t/p/w780" + media.posterPath : null);
         if (backdropUrl != null) {
             Glide.with(this).load(backdropUrl).into(backdrop);
         }
-        LinearLayout genreChipsContainer = findViewById(R.id.genre_chips_container);
+
         if (media.genreIds != null && !media.genreIds.isEmpty()) {
             java.util.Map<Integer, String> genreMap = new java.util.HashMap<>();
             genreMap.put(28, "Action"); genreMap.put(12, "Adventure"); genreMap.put(16, "Animation");
@@ -138,22 +174,14 @@ public class DetailActivity extends AppCompatActivity {
             genreMap.put(10763, "News"); genreMap.put(10764, "Reality"); genreMap.put(10765, "Sci-Fi");
             genreMap.put(10766, "Soap"); genreMap.put(10767, "Talk"); genreMap.put(10768, "Politics");
 
+            java.util.List<String> names = new java.util.ArrayList<>();
             for (Integer genreId : media.genreIds) {
                 String name = genreMap.get(genreId);
-                if (name != null) {
-                    TextView chip = new TextView(this);
-                    chip.setText(name);
-                    chip.setTextColor(getResources().getColor(R.color.text_secondary));
-                    chip.setTextSize(12);
-                    chip.setBackgroundResource(R.drawable.genre_chip_bg);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT);
-                    lp.setMarginEnd(8);
-                    chip.setLayoutParams(lp);
-                    genreChipsContainer.addView(chip);
+                if (name != null && !names.contains(name)) {
+                    names.add(name);
                 }
             }
+            populateGenresFromNames(names);
         }
 
         btnPlay.setOnClickListener(v -> playContent());
@@ -199,7 +227,194 @@ public class DetailActivity extends AppCompatActivity {
             loadSeasons();
         } else {
             seasonContainer.setVisibility(View.GONE);
+            loadMovieDetails();
         }
+    }
+
+    private void renderMetaRow() {
+        if (metaContainer == null || media == null) return;
+        metaContainer.removeAllViews();
+
+        boolean hasItem = false;
+        if (media.voteAverage > 0) {
+            TextView ratingTv = new TextView(this);
+            ratingTv.setText("★ " + media.getRating());
+            int ratingColor = media.voteAverage >= 7.0 ? 0xFF46D369
+                    : media.voteAverage >= 5.0 ? 0xFFFFB84D : 0xFFFF6B6B;
+            ratingTv.setTextColor(ratingColor);
+            ratingTv.setTextSize(13);
+            ratingTv.setTypeface(null, android.graphics.Typeface.BOLD);
+            metaContainer.addView(ratingTv);
+            hasItem = true;
+        }
+
+        String year = media.getYear();
+        if (year != null && !year.isEmpty() && !"N/A".equals(year)) {
+            if (hasItem) addMetaDot();
+            TextView yearTv = new TextView(this);
+            yearTv.setText(year);
+            yearTv.setTextColor(0xFFE2E2F0);
+            yearTv.setTextSize(13);
+            metaContainer.addView(yearTv);
+            hasItem = true;
+        }
+
+        if (hasItem) addMetaDot();
+        addMetaBadge(media.isTv() ? "SERIES" : "MOVIE");
+
+        if (!media.isTv() && movieRuntime > 0) {
+            addMetaDot();
+            TextView runtimeTv = new TextView(this);
+            runtimeTv.setText(formatRuntime(movieRuntime));
+            runtimeTv.setTextColor(0xFFC4C4D4);
+            runtimeTv.setTextSize(13);
+            metaContainer.addView(runtimeTv);
+        } else if (media.isTv() && tvSeasonsCount > 0) {
+            addMetaDot();
+            TextView seasonsTv = new TextView(this);
+            seasonsTv.setText(tvSeasonsCount + (tvSeasonsCount == 1 ? " Season" : " Seasons"));
+            seasonsTv.setTextColor(0xFFC4C4D4);
+            seasonsTv.setTextSize(13);
+            metaContainer.addView(seasonsTv);
+        }
+
+        addMetaDot();
+        addMetaBadge("4K");
+    }
+
+    private void addMetaDot() {
+        TextView dot = new TextView(this);
+        dot.setText("·");
+        dot.setTextColor(0xFF7A7A90);
+        dot.setTextSize(14);
+        dot.setPadding(dpToPx(7), 0, dpToPx(7), 0);
+        metaContainer.addView(dot);
+    }
+
+    private void addMetaBadge(String label) {
+        TextView badge = new TextView(this);
+        badge.setText(label);
+        badge.setTextColor(0xFFEAEAF2);
+        badge.setTextSize(10);
+        badge.setTypeface(null, android.graphics.Typeface.BOLD);
+        badge.setBackgroundResource(R.drawable.meta_tag_bg);
+        badge.setPadding(dpToPx(7), dpToPx(2), dpToPx(7), dpToPx(2));
+        metaContainer.addView(badge);
+    }
+
+    private String formatRuntime(int mins) {
+        int h = mins / 60;
+        int m = mins % 60;
+        if (h > 0 && m > 0) return h + "h " + m + "m";
+        if (h > 0) return h + "h";
+        return m + "m";
+    }
+
+    private void bindSynopsis(String text) {
+        if (overviewView == null || overviewToggle == null) return;
+        String safeText = (text != null && !text.trim().isEmpty()) ? text.trim() : "No description available.";
+        overviewExpanded = false;
+        overviewView.setMaxLines(3);
+        overviewView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        overviewView.setText(safeText);
+        overviewToggle.setText("More");
+        overviewToggle.setVisibility(View.GONE);
+
+        overviewView.post(() -> {
+            android.text.Layout layout = overviewView.getLayout();
+            boolean truncated = layout != null && layout.getLineCount() > 0
+                    && layout.getEllipsisCount(layout.getLineCount() - 1) > 0;
+            if (truncated) {
+                overviewToggle.setVisibility(View.VISIBLE);
+            }
+        });
+
+        View.OnClickListener toggleListener = v -> {
+            if (overviewToggle.getVisibility() != View.VISIBLE && !overviewExpanded) return;
+            overviewExpanded = !overviewExpanded;
+            overviewView.setMaxLines(overviewExpanded ? Integer.MAX_VALUE : 3);
+            overviewToggle.setText(overviewExpanded ? "Less" : "More");
+        };
+        overviewToggle.setOnClickListener(toggleListener);
+        overviewView.setOnClickListener(toggleListener);
+    }
+
+    private void populateGenresFromNames(java.util.List<String> names) {
+        if (genreChipsContainer == null || genreScroll == null) return;
+        genreChipsContainer.removeAllViews();
+        if (names == null || names.isEmpty()) {
+            genreScroll.setVisibility(View.GONE);
+            return;
+        }
+        genreScroll.setVisibility(View.VISIBLE);
+        for (String name : names) {
+            if (name == null || name.isEmpty()) continue;
+            TextView chip = new TextView(this);
+            chip.setText(name);
+            chip.setTextColor(0xFFE0E0F0);
+            chip.setTextSize(12);
+            chip.setBackgroundResource(R.drawable.genre_chip_bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(dpToPx(8));
+            chip.setLayoutParams(lp);
+            genreChipsContainer.addView(chip);
+        }
+    }
+
+    private void applyGenresFromObjects(java.util.List<MovieDetails.Genre> genres) {
+        if (genres == null || genres.isEmpty()) return;
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (MovieDetails.Genre g : genres) {
+            if (g != null && g.name != null && !g.name.isEmpty()) {
+                names.add(g.name);
+            }
+        }
+        if (!names.isEmpty()) {
+            populateGenresFromNames(names);
+        }
+    }
+
+    private void loadMovieDetails() {
+        tmdbService.getMovieDetails(media.id, ApiClient.getApiKey(this))
+                .enqueue(new Callback<MovieDetails>() {
+                    @Override
+                    public void onResponse(Call<MovieDetails> call, Response<MovieDetails> response) {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (response.isSuccessful() && response.body() != null) {
+                            MovieDetails d = response.body();
+                            movieRuntime = d.runtime;
+                            if (media.voteAverage <= 0 && d.voteAverage > 0) media.voteAverage = d.voteAverage;
+                            if ((media.releaseDate == null || media.releaseDate.isEmpty()) && d.releaseDate != null) {
+                                media.releaseDate = d.releaseDate;
+                            }
+                            if ((media.title == null || media.title.isEmpty()) && d.title != null) {
+                                media.title = d.title;
+                                TextView titleView = findViewById(R.id.title);
+                                if (titleView != null) titleView.setText(media.getDisplayTitle());
+                            }
+                            if ((media.overview == null || media.overview.isEmpty()) && d.overview != null) {
+                                media.overview = d.overview;
+                                bindSynopsis(d.overview);
+                            }
+                            if (media.backdropPath == null && d.backdropPath != null) {
+                                media.backdropPath = d.backdropPath;
+                                ImageView backdrop = findViewById(R.id.backdrop);
+                                if (backdrop != null && !isFinishing() && !isDestroyed()) {
+                                    Glide.with(DetailActivity.this)
+                                            .load("https://image.tmdb.org/t/p/w1280" + d.backdropPath)
+                                            .into(backdrop);
+                                }
+                            }
+                            renderMetaRow();
+                            applyGenresFromObjects(d.genres);
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(Call<MovieDetails> call, Throwable t) {}
+                });
     }
 
     private void refreshDownloadStateUI() {
@@ -212,11 +427,11 @@ public class DetailActivity extends AppCompatActivity {
             if (downloadMeta != null) {
                 btnDownload.setImageResource(R.drawable.ic_delete);
                 btnDownload.setColorFilter(0xFFFFFFFF); // white delete icon
-                btnDownload.setBackground(getResources().getDrawable(R.drawable.btn_circle_glass, getTheme()));
+                btnDownload.setBackground(getResources().getDrawable(R.drawable.glisse_pill_glass, getTheme()));
             } else {
                 btnDownload.setImageResource(R.drawable.ic_download_arrow);
                 btnDownload.setColorFilter(null);
-                btnDownload.setBackground(getResources().getDrawable(R.drawable.btn_circle_glass, getTheme()));
+                btnDownload.setBackground(getResources().getDrawable(R.drawable.glisse_pill_glass, getTheme()));
             }
         }
     }
@@ -228,6 +443,7 @@ public class DetailActivity extends AppCompatActivity {
                     @Override
                     public void onResponse(Call<com.spytube.app.models.ImagesResponse> call,
                                            Response<com.spytube.app.models.ImagesResponse> response) {
+                        if (isFinishing() || isDestroyed()) return;
                         if (response.isSuccessful() && response.body() != null
                                 && response.body().logos != null && !response.body().logos.isEmpty()) {
                             // Prefer English logo
@@ -242,15 +458,40 @@ public class DetailActivity extends AppCompatActivity {
                                 logoPath = response.body().logos.get(0).filePath;
                             }
                             ImageView titleLogo = findViewById(R.id.title_logo);
-                            Glide.with(DetailActivity.this)
-                                    .load("https://image.tmdb.org/t/p/w500" + logoPath)
-                                    .into(titleLogo);
+                            TextView titleText = findViewById(R.id.title);
+                            if (titleLogo == null || logoPath == null) return;
+                            // Keep text title visible until the logo drawable has finished loading
                             titleLogo.setVisibility(View.VISIBLE);
                             titleLogo.setAlpha(0f);
-                            titleLogo.animate().alpha(1f).setDuration(400).start();
-                            // Hide text title when logo is shown
-                            TextView titleText = findViewById(R.id.title);
-                            if (titleText != null) titleText.setVisibility(View.GONE);
+                            Glide.with(DetailActivity.this)
+                                    .load("https://image.tmdb.org/t/p/w500" + logoPath)
+                                    .listener(new com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable>() {
+                                        @Override
+                                        public boolean onLoadFailed(@androidx.annotation.Nullable com.bumptech.glide.load.engine.GlideException e,
+                                                                    Object model,
+                                                                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                                                                    boolean isFirstResource) {
+                                            titleLogo.post(() -> {
+                                                titleLogo.setVisibility(View.GONE);
+                                                if (titleText != null) titleText.setVisibility(View.VISIBLE);
+                                            });
+                                            return false;
+                                        }
+
+                                        @Override
+                                        public boolean onResourceReady(android.graphics.drawable.Drawable resource,
+                                                                       Object model,
+                                                                       com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                                                                       com.bumptech.glide.load.DataSource dataSource,
+                                                                       boolean isFirstResource) {
+                                            titleLogo.post(() -> {
+                                                titleLogo.animate().alpha(1f).setDuration(350).start();
+                                                if (titleText != null) titleText.setVisibility(View.GONE);
+                                            });
+                                            return false;
+                                        }
+                                    })
+                                    .into(titleLogo);
                         }
                     }
 
@@ -393,23 +634,42 @@ public class DetailActivity extends AppCompatActivity {
         ws.setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
         ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
         trailerWebView.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        // Keep WebView invisible behind the backdrop while buffering & waiting for YouTube chrome fadeout
+        trailerWebView.setAlpha(0f);
+        trailerWebView.setVisibility(View.VISIBLE);
 
         // JavaScript interface for callbacks from the player
         trailerWebView.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
-            public void onPlayerReady() {
-                android.util.Log.d("DetailTrailer", "YouTube player ready!");
+            public void onMuteState(boolean muted) {
+                isMuted = muted;
                 runOnUiThread(() -> {
-                    trailerWebView.setAlpha(0f);
+                    if (isFinishing() || isDestroyed() || btnMute == null) return;
+                    btnMute.setImageResource(isMuted
+                            ? R.drawable.ic_volume_off
+                            : R.drawable.ic_volume_on);
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public void onPlayerReady() {
+                android.util.Log.d("DetailTrailer", "YouTube clean trailer ready (isMuted=" + isMuted + ")");
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     trailerWebView.setVisibility(View.VISIBLE);
-                    trailerWebView.animate().alpha(1f).setDuration(1500).start();
+                    trailerWebView.animate().alpha(1f).setDuration(750).start();
                     if (backdrop != null) {
-                        backdrop.animate().alpha(0f).setDuration(1500).start();
+                        backdrop.animate().alpha(0f).setDuration(750).start();
                     }
 
-                    btnMute.setVisibility(View.VISIBLE);
-                    btnMute.setAlpha(0f);
-                    btnMute.animate().alpha(1f).setStartDelay(500).setDuration(500).start();
+                    if (btnMute != null) {
+                        btnMute.setImageResource(isMuted
+                                ? R.drawable.ic_volume_off
+                                : R.drawable.ic_volume_on);
+                        btnMute.setVisibility(View.VISIBLE);
+                        btnMute.setAlpha(0f);
+                        btnMute.animate().alpha(1f).setStartDelay(200).setDuration(400).start();
+                    }
                 });
             }
 
@@ -418,6 +678,7 @@ public class DetailActivity extends AppCompatActivity {
                 android.util.Log.e("DetailTrailer", "YouTube player error: " + code);
                 // Show backdrop as fallback on error
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (backdrop != null) backdrop.setAlpha(1f);
                     trailerWebView.setVisibility(View.GONE);
                 });
@@ -442,7 +703,7 @@ public class DetailActivity extends AppCompatActivity {
             // Inject the video ID directly into the HTML before loading
             html = html.replace("var videoId = '';", "var videoId = '" + youtubeKey + "';");
             trailerWebView.loadDataWithBaseURL("https://www.example.com", html, "text/html", "UTF-8", null);
-            android.util.Log.d("DetailTrailer", "Loaded trailer HTML with baseURL youtube.com");
+            android.util.Log.d("DetailTrailer", "Loaded trailer HTML with baseURL example.com");
         } catch (Exception e) {
             android.util.Log.e("DetailTrailer", "Failed to load asset", e);
         }
@@ -453,8 +714,8 @@ public class DetailActivity extends AppCompatActivity {
                 if (result != null) {
                     isMuted = "true".equals(result.replace("\"", ""));
                     btnMute.setImageResource(isMuted
-                            ? android.R.drawable.ic_lock_silent_mode
-                            : android.R.drawable.ic_lock_silent_mode_off);
+                            ? R.drawable.ic_volume_off
+                            : R.drawable.ic_volume_on);
                 }
             });
         });
@@ -479,8 +740,13 @@ public class DetailActivity extends AppCompatActivity {
     }
 
     private void displayCast(java.util.List<com.spytube.app.models.CreditsResponse.CastMember> cast) {
+        View castSection = findViewById(R.id.cast_section);
         androidx.recyclerview.widget.RecyclerView castRecycler = findViewById(R.id.cast_recycler);
-        if (castRecycler == null || cast == null || cast.isEmpty()) return;
+        if (castRecycler == null || cast == null || cast.isEmpty()) {
+            if (castSection != null) castSection.setVisibility(View.GONE);
+            return;
+        }
+        if (castSection != null) castSection.setVisibility(View.VISIBLE);
 
         castRecycler.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(
                 this, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false));
@@ -505,14 +771,49 @@ public class DetailActivity extends AppCompatActivity {
     }
 
     private void displaySeasons(TvDetails details) {
-        if (details.seasons == null || details.seasons.isEmpty()) return;
+        if (media.voteAverage <= 0 && details.voteAverage > 0) media.voteAverage = details.voteAverage;
+        if ((media.firstAirDate == null || media.firstAirDate.isEmpty()) && details.firstAirDate != null) {
+            media.firstAirDate = details.firstAirDate;
+        }
+        if ((media.name == null || media.name.isEmpty()) && details.name != null) {
+            media.name = details.name;
+            TextView titleView = findViewById(R.id.title);
+            if (titleView != null) titleView.setText(media.getDisplayTitle());
+        }
+        if ((media.overview == null || media.overview.isEmpty()) && details.overview != null) {
+            media.overview = details.overview;
+            bindSynopsis(details.overview);
+        }
+        if (media.backdropPath == null && details.backdropPath != null) {
+            media.backdropPath = details.backdropPath;
+            ImageView backdrop = findViewById(R.id.backdrop);
+            if (backdrop != null && !isFinishing() && !isDestroyed()) {
+                Glide.with(DetailActivity.this)
+                        .load("https://image.tmdb.org/t/p/w1280" + details.backdropPath)
+                        .into(backdrop);
+            }
+        }
+        applyGenresFromObjects(details.genres);
+
+        if (details.seasons == null || details.seasons.isEmpty()) {
+            tvSeasonsCount = details.numberOfSeasons;
+            renderMetaRow();
+            return;
+        }
 
         // Filter out specials (season 0)
         java.util.List<TvDetails.Season> validSeasons = new java.util.ArrayList<>();
         for (TvDetails.Season s : details.seasons) {
             if (s.seasonNumber > 0) validSeasons.add(s);
         }
-        if (validSeasons.isEmpty()) return;
+        if (validSeasons.isEmpty()) {
+            tvSeasonsCount = details.numberOfSeasons;
+            renderMetaRow();
+            return;
+        }
+
+        tvSeasonsCount = details.numberOfSeasons > 0 ? details.numberOfSeasons : validSeasons.size();
+        renderMetaRow();
 
         TextView dropdownText = findViewById(R.id.season_dropdown_text);
         View dropdown = findViewById(R.id.season_dropdown);
@@ -610,45 +911,69 @@ public class DetailActivity extends AppCompatActivity {
             row.setForeground(ta.getDrawable(0));
             ta.recycle();
 
-            // Episode thumbnail
-            ImageView thumb = new ImageView(this);
-            LinearLayout.LayoutParams thumbLp = new LinearLayout.LayoutParams(dpToPx(130), dpToPx(73));
+            // Episode thumbnail frame (rounded 10dp, matches webapp .app-ep-thumb-wrap)
+            android.widget.FrameLayout thumbFrame = new android.widget.FrameLayout(this);
+            LinearLayout.LayoutParams thumbLp = new LinearLayout.LayoutParams(dpToPx(136), dpToPx(76));
             thumbLp.setMarginEnd(dp14);
-            thumb.setLayoutParams(thumbLp);
-            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setClipToOutline(true);
-            thumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            thumbFrame.setLayoutParams(thumbLp);
+            thumbFrame.setBackgroundColor(0xFF161620);
+            thumbFrame.setClipToOutline(true);
+            thumbFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpToPx(8));
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpToPx(10));
                 }
             });
 
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             if (ep.stillPath != null) {
                 Glide.with(this)
                         .load("https://image.tmdb.org/t/p/w300" + ep.stillPath)
                         .placeholder(android.R.color.darker_gray)
                         .into(thumb);
             } else {
-                thumb.setBackgroundColor(0xFF1E1E2E);
-                // Show episode number on blank thumbnail
+                thumb.setBackgroundColor(0xFF1A1A24);
                 thumb.setImageDrawable(null);
             }
-
-            // Play icon overlay on thumbnail
-            android.widget.FrameLayout thumbFrame = new android.widget.FrameLayout(this);
-            thumbFrame.setLayoutParams(thumbLp);
             thumbFrame.addView(thumb, new android.widget.FrameLayout.LayoutParams(
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-            // Small play indicator
+
+            // Subtle dark scrim so play button & runtime pill stand out cleanly
+            View thumbScrim = new View(this);
+            thumbScrim.setBackgroundResource(R.drawable.ep_thumb_scrim);
+            thumbFrame.addView(thumbScrim, new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+
+            // Centered glass play indicator
             ImageView playIcon = new ImageView(this);
-            playIcon.setImageResource(android.R.drawable.ic_media_play);
-            playIcon.setAlpha(0.7f);
+            playIcon.setImageResource(R.drawable.ic_play_arrow);
+            playIcon.setBackgroundResource(R.drawable.btn_circle_glass);
+            playIcon.setPadding(dpToPx(7), dpToPx(7), dpToPx(6), dpToPx(7));
+            playIcon.setAlpha(0.9f);
             android.widget.FrameLayout.LayoutParams playLp = new android.widget.FrameLayout.LayoutParams(
-                    dpToPx(24), dpToPx(24));
+                    dpToPx(28), dpToPx(28));
             playLp.gravity = android.view.Gravity.CENTER;
             thumbFrame.addView(playIcon, playLp);
+
+            // Runtime glass badge in bottom-right of thumbnail (matches webapp .app-ep-badge-time)
+            if (ep.runtime != null && ep.runtime > 0) {
+                TextView runtimeBadge = new TextView(this);
+                runtimeBadge.setText(ep.runtime + "m");
+                runtimeBadge.setTextColor(0xFFFFFFFF);
+                runtimeBadge.setTextSize(10);
+                runtimeBadge.setTypeface(null, android.graphics.Typeface.BOLD);
+                runtimeBadge.setBackgroundResource(R.drawable.glisse_rating_pill);
+                runtimeBadge.setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2));
+                android.widget.FrameLayout.LayoutParams rtLp = new android.widget.FrameLayout.LayoutParams(
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+                rtLp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.END;
+                rtLp.setMargins(0, 0, dpToPx(5), dpToPx(5));
+                thumbFrame.addView(runtimeBadge, rtLp);
+            }
 
             row.addView(thumbFrame);
 
@@ -663,38 +988,25 @@ public class DetailActivity extends AppCompatActivity {
             TextView titleTv = new TextView(this);
             String epTitle = "E" + ep.episodeNumber;
             if (ep.name != null && !ep.name.isEmpty()) {
-                epTitle += "  ·  " + ep.name;
+                epTitle += " · " + ep.name;
             }
             titleTv.setText(epTitle);
-            titleTv.setTextColor(getResources().getColor(R.color.text_primary, null));
+            titleTv.setTextColor(0xFFFFFFFF);
             titleTv.setTextSize(14);
             titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
             titleTv.setMaxLines(1);
             titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             textCol.addView(titleTv);
 
-            // Runtime
-            if (ep.runtime != null && ep.runtime > 0) {
-                TextView runtime = new TextView(this);
-                runtime.setText(ep.runtime + " min");
-                runtime.setTextColor(getResources().getColor(R.color.text_secondary, null));
-                runtime.setTextSize(12);
-                LinearLayout.LayoutParams rtLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                rtLp.topMargin = dp4;
-                runtime.setLayoutParams(rtLp);
-                textCol.addView(runtime);
-            }
-
             // Overview (2 lines max)
             if (ep.overview != null && !ep.overview.isEmpty()) {
                 TextView desc = new TextView(this);
                 desc.setText(ep.overview);
-                desc.setTextColor(0xFF888899);
+                desc.setTextColor(0xFF9A9AB2);
                 desc.setTextSize(12);
                 desc.setMaxLines(2);
                 desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                desc.setLineSpacing(0, 1.3f);
+                desc.setLineSpacing(0, 1.32f);
                 LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 descLp.topMargin = dp4;
@@ -713,16 +1025,16 @@ public class DetailActivity extends AppCompatActivity {
             
             if (isDownloaded) {
                 dlBtn.setImageResource(R.drawable.ic_delete);
-                dlBtn.setColorFilter(0xFFFFFFFF); // white trash icon
-                dlBtn.setAlpha(0.6f);
+                dlBtn.setColorFilter(0xFFFFFFFF);
+                dlBtn.setAlpha(0.72f);
             } else {
                 dlBtn.setImageResource(R.drawable.ic_download_arrow);
-                dlBtn.setColorFilter(0xFFE50914); // red download icon
-                dlBtn.setAlpha(0.85f);
+                dlBtn.clearColorFilter();
+                dlBtn.setAlpha(0.92f);
             }
             
             dlBtn.setPadding(dp8, dp8, dp8, dp8);
-            dlBtn.setBackground(getResources().getDrawable(R.drawable.btn_circle_glass, getTheme()));
+            dlBtn.setBackground(getResources().getDrawable(R.drawable.glisse_pill_glass, getTheme()));
             LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dpToPx(36), dpToPx(36));
             dlLp.setMarginStart(dp8);
             dlBtn.setLayoutParams(dlLp);
@@ -859,134 +1171,6 @@ public class DetailActivity extends AppCompatActivity {
         startActivity(intent);
     }
 
-    private void searchCinefyAndPlay(String title) {
-        String[] providers = {"netflix", "prime", "hotstar"};
-        boolean isTv = media.isTv();
-        int season = selectedSeason;
-        int episode = selectedEpisode;
-        String titleLower = title.toLowerCase().trim();
-
-        new Thread(() -> {
-            for (String provider : providers) {
-                try {
-                    String encodedTitle = java.net.URLEncoder.encode(title, "UTF-8");
-                    String searchJson = httpGet("https://cinefy.lol/api/" + provider + "/search?q=" + encodedTitle);
-                    if (searchJson == null) continue;
-
-                    org.json.JSONObject searchObj = new org.json.JSONObject(searchJson);
-                    if (!searchObj.optBoolean("success")) continue;
-                    org.json.JSONArray data = searchObj.optJSONArray("data");
-                    if (data == null || data.length() == 0) continue;
-
-                    java.util.List<String> matchedIds = new java.util.ArrayList<>();
-                    for (int r = 0; r < data.length(); r++) {
-                        org.json.JSONObject item = data.getJSONObject(r);
-                        String resultTitle = item.optString("title", "").toLowerCase().trim();
-                        if (resultTitle.equals(titleLower)) {
-                            matchedIds.add(item.getString("id"));
-                        }
-                    }
-                    if (matchedIds.isEmpty()) continue;
-
-                    for (String cinefyId : matchedIds) {
-                        String loadJson = httpGet("https://cinefy.lol/api/" + provider + "/load/" + cinefyId);
-                        if (loadJson == null) continue;
-
-                        org.json.JSONObject loadObj = new org.json.JSONObject(loadJson);
-                        if (!loadObj.optBoolean("success")) continue;
-                        org.json.JSONObject detail = loadObj.getJSONObject("data");
-
-                        boolean cinefyIsMovie = detail.optBoolean("isMovie", true);
-
-                        if (isTv && cinefyIsMovie) continue;
-                        if (!isTv && !cinefyIsMovie) continue;
-
-                        if (!isTv) {
-                            String fp = provider;
-                            runOnUiThread(() -> launchCinefyPlayer(fp, cinefyId, title));
-                            return;
-                        }
-
-                        org.json.JSONArray seasons = detail.optJSONArray("seasons");
-                        String targetSeasonId = null;
-                        if (seasons != null) {
-                            for (int i = 0; i < seasons.length(); i++) {
-                                org.json.JSONObject s = seasons.getJSONObject(i);
-                                if (String.valueOf(season).equals(s.optString("label"))) {
-                                    targetSeasonId = s.getString("id");
-                                    break;
-                                }
-                            }
-                        }
-
-                        org.json.JSONArray episodes;
-                        String defaultSeasonId = detail.optString("defaultSeasonId", "");
-
-                        if (targetSeasonId != null && !targetSeasonId.equals(defaultSeasonId)) {
-                            String epJson = httpGet("https://cinefy.lol/api/" + provider + "/episodes/" + cinefyId + "/" + targetSeasonId);
-                            if (epJson == null) continue;
-                            org.json.JSONObject epObj = new org.json.JSONObject(epJson);
-                            episodes = epObj.optJSONArray("data");
-                        } else {
-                            episodes = detail.optJSONArray("episodes");
-                        }
-
-                        if (episodes == null || episodes.length() == 0) continue;
-
-                        String episodeId = null;
-                        for (int i = 0; i < episodes.length(); i++) {
-                            org.json.JSONObject ep = episodes.getJSONObject(i);
-                            String epNum = ep.optString("episode", "");
-                            if (String.valueOf(episode).equals(epNum)) {
-                                episodeId = ep.getString("id");
-                                break;
-                            }
-                        }
-                        if (episodeId == null && episode - 1 < episodes.length()) {
-                            episodeId = episodes.getJSONObject(episode - 1).getString("id");
-                        }
-                        if (episodeId == null) continue;
-
-                        String finalEpId = episodeId;
-                        String fp = provider;
-                        String fShowId = cinefyId;
-                        String fSeasonId = targetSeasonId != null ? targetSeasonId : defaultSeasonId;
-                        int fSeason = season;
-                        int fEpisode = episode;
-                        runOnUiThread(() -> launchCinefyPlayer(fp, finalEpId, title, fShowId, fSeasonId, fSeason, fEpisode));
-                        return;
-                    }
-                } catch (Exception ignored) {}
-            }
-        }).start();
-    }
-
-    private void launchCinefyPlayer(String provider, String mediaId, String title,
-                                     String showId, String seasonId, int season, int episode) {
-        Intent intent = new Intent(this, PlayerActivity.class);
-        intent.putExtra("provider", provider);
-        intent.putExtra("media", media);
-        intent.putExtra("tmdbId", String.valueOf(media.id));
-        intent.putExtra("mediaId", mediaId);
-        intent.putExtra("title", title);
-        intent.putExtra("showId", showId != null ? showId : "");
-        intent.putExtra("seasonId", seasonId != null ? seasonId : "");
-        intent.putExtra("season", season);
-        intent.putExtra("episode", episode);
-        intent.putExtra("isTv", media.isTv());
-        if (currentSeasonEpisodes != null && !currentSeasonEpisodes.isEmpty()) {
-            intent.putExtra("episodes", new java.util.ArrayList<>(currentSeasonEpisodes));
-        }
-        // Resume from last position
-        float resumePos = com.spytube.app.models.CinefyCache.getPosition(this, title);
-        intent.putExtra("resumePosition", resumePos);
-        startActivity(intent);
-    }
-
-    private void launchCinefyPlayer(String provider, String mediaId, String title) {
-        launchCinefyPlayer(provider, mediaId, title, "", "", 0, 0);
-    }
-
     private String httpGet(String urlStr) {
         try {
             java.net.URL url = new java.net.URL(urlStr);
@@ -1084,14 +1268,15 @@ public class DetailActivity extends AppCompatActivity {
                     return;
                 }
 
-                // Sort by file size descending (largest first), fallback to quality resolution
+                // Sort by quality rank first (4K > 1080p > 720p), then by file size descending
                 java.util.Collections.sort(links, (a, b) -> {
+                    int qDiff = parseQualityRank(b.getQuality()) - parseQualityRank(a.getQuality());
+                    if (qDiff != 0) {
+                        return qDiff;
+                    }
                     long sizeA = parseSizeToBytes(a.getSize());
                     long sizeB = parseSizeToBytes(b.getSize());
-                    if (sizeA != sizeB) {
-                        return Long.compare(sizeB, sizeA);
-                    }
-                    return parseQualityRank(b.getQuality()) - parseQualityRank(a.getQuality());
+                    return Long.compare(sizeB, sizeA);
                 });
 
                 runOnUiThread(() -> showDownloadQualityPicker(dialogTitle, links, posterUrl, searchTitle, tmdbId, isTv, season, episode));
@@ -1137,15 +1322,23 @@ public class DetailActivity extends AppCompatActivity {
             TextView descText = itemView.findViewById(R.id.text_desc);
             
             qualityText.setText(link.getQuality() != null ? link.getQuality() : "Unknown");
+            if (link.getQuality() != null && (link.getQuality().contains("4K") || link.getQuality().contains("2160"))) {
+                qualityText.setTextColor(android.graphics.Color.parseColor("#FFB74D"));
+            }
             sizeText.setText(link.getSize() != null ? link.getSize() : "");
             
             String desc = link.getDescription();
-            if (desc != null && !desc.trim().isEmpty()) {
-                descText.setText(desc.trim());
-                descText.setVisibility(android.view.View.VISIBLE);
+            if (desc == null || desc.trim().isEmpty()) {
+                desc = "BluRay • Hindi, English";
             } else {
-                descText.setVisibility(android.view.View.GONE);
+                desc = desc.trim();
+                String descLower = desc.toLowerCase();
+                if (!descLower.contains("hindi") && !descLower.contains("english") && !descLower.contains("tamil") && !descLower.contains("telugu") && !descLower.contains("korean") && !descLower.contains("audio")) {
+                    desc = desc + " • Hindi, English";
+                }
             }
+            descText.setText(desc);
+            descText.setVisibility(android.view.View.VISIBLE);
             
             itemView.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -1167,73 +1360,6 @@ public class DetailActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    
-    private void searchHicineEpisodeAndDownload(String searchTitle, int seasonNum, int episodeNum) {
-        new Thread(() -> {
-            try {
-                java.util.List<com.spytube.app.models.HiCineItem> results =
-                        com.spytube.app.api.HiCineClient.INSTANCE.getService()
-                                .searchBlocking(java.net.URLEncoder.encode(searchTitle, "UTF-8"))
-                                .execute().body();
-
-                if (results == null || results.isEmpty()) {
-                    runOnUiThread(() -> Toast.makeText(this, "No downloads found", Toast.LENGTH_SHORT).show());
-                    return;
-                }
-
-                // Find best match
-                String titleLower = searchTitle.toLowerCase().trim();
-                com.spytube.app.models.HiCineItem match = null;
-                for (com.spytube.app.models.HiCineItem item : results) {
-                    if (item.getTitle().toLowerCase().trim().contains(titleLower) && item.isSeries()) {
-                        match = item;
-                        break;
-                    }
-                }
-                if (match == null) match = results.get(0);
-
-                // Get season data and parse episode links
-                String seasonData = match.getSeasonData(seasonNum);
-                java.util.List<com.spytube.app.models.HiCineDownloadLink> allLinks =
-                        com.spytube.app.models.HiCineDownloadManager.INSTANCE.parseSeriesSeasonLinks(seasonData);
-
-                // Filter to requested episode
-                java.util.List<com.spytube.app.models.HiCineDownloadLink> epLinks = new java.util.ArrayList<>();
-                for (com.spytube.app.models.HiCineDownloadLink link : allLinks) {
-                    if (link.getEpisodeNumber() != null && link.getEpisodeNumber() == episodeNum) {
-                        epLinks.add(link);
-                    }
-                }
-
-                if (epLinks.isEmpty()) {
-                    // Fallback: try movie-style links
-                    epLinks = com.spytube.app.models.HiCineDownloadManager.INSTANCE.parseMovieLinks(match.getLinks());
-                }
-
-                if (epLinks.isEmpty()) {
-                    runOnUiThread(() -> Toast.makeText(this, "No download for S" + seasonNum + "E" + episodeNum, Toast.LENGTH_SHORT).show());
-                    return;
-                }
-
-                java.util.List<com.spytube.app.models.HiCineDownloadLink> finalLinks = epLinks;
-                String posterUrl = (media != null) ? "https://image.tmdb.org/t/p/w500" + media.posterPath : null;
-                runOnUiThread(() -> showDownloadQualityPicker(
-                        searchTitle + " S" + seasonNum + "E" + episodeNum,
-                        finalLinks,
-                        posterUrl,
-                        searchTitle,
-                        (media != null) ? String.valueOf(media.id) : "",
-                        true,
-                        seasonNum,
-                        episodeNum
-                ));
-
-            } catch (Exception e) {
-                android.util.Log.e("Download", "Episode search failed", e);
-                runOnUiThread(() -> Toast.makeText(this, "Download search failed", Toast.LENGTH_SHORT).show());
-            }
-        }).start();
-    }
     private class SimilarAdapter extends androidx.recyclerview.widget.RecyclerView.Adapter<SimilarAdapter.VH> {
         private final java.util.List<com.spytube.app.models.MediaItem> items;
 
@@ -1243,22 +1369,61 @@ public class DetailActivity extends AppCompatActivity {
 
         @Override
         public VH onCreateViewHolder(android.view.ViewGroup parent, int viewType) {
-            ImageView iv = new ImageView(parent.getContext());
-            int w = (int) (110 * parent.getContext().getResources().getDisplayMetrics().density);
-            int h = (int) (165 * parent.getContext().getResources().getDisplayMetrics().density);
-            iv.setLayoutParams(new android.view.ViewGroup.MarginLayoutParams(w, h));
-            ((android.view.ViewGroup.MarginLayoutParams) iv.getLayoutParams()).setMarginEnd(
-                    (int) (8 * parent.getContext().getResources().getDisplayMetrics().density));
-            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            iv.setClipToOutline(true);
-            iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            android.content.Context ctx = parent.getContext();
+            int cardW = dpToPx(114);
+            int cardH = dpToPx(171);
+
+            LinearLayout card = new LinearLayout(ctx);
+            card.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    cardW, LinearLayout.LayoutParams.WRAP_CONTENT);
+            cardLp.setMarginEnd(dpToPx(10));
+            card.setLayoutParams(cardLp);
+
+            android.widget.FrameLayout posterFrame = new android.widget.FrameLayout(ctx);
+            posterFrame.setLayoutParams(new LinearLayout.LayoutParams(cardW, cardH));
+            posterFrame.setBackgroundColor(0xFF161620);
+            posterFrame.setClipToOutline(true);
+            posterFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                            12 * view.getContext().getResources().getDisplayMetrics().density);
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpToPx(12));
                 }
             });
-            return new VH(iv);
+
+            ImageView iv = new ImageView(ctx);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            posterFrame.addView(iv, new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+
+            TextView ratingBadge = new TextView(ctx);
+            ratingBadge.setTextSize(10);
+            ratingBadge.setTypeface(null, android.graphics.Typeface.BOLD);
+            ratingBadge.setBackgroundResource(R.drawable.glisse_rating_pill);
+            ratingBadge.setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2));
+            android.widget.FrameLayout.LayoutParams badgeLp = new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+            badgeLp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+            badgeLp.setMargins(dpToPx(6), dpToPx(6), 0, 0);
+            posterFrame.addView(ratingBadge, badgeLp);
+
+            card.addView(posterFrame);
+
+            TextView titleTv = new TextView(ctx);
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            titleLp.topMargin = dpToPx(6);
+            titleTv.setLayoutParams(titleLp);
+            titleTv.setTextColor(0xFFE5E5F0);
+            titleTv.setTextSize(12);
+            titleTv.setMaxLines(1);
+            titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(titleTv);
+
+            return new VH(card, iv, ratingBadge, titleTv);
         }
 
         @Override
@@ -1267,7 +1432,20 @@ public class DetailActivity extends AppCompatActivity {
             Glide.with(holder.iv.getContext())
                     .load("https://image.tmdb.org/t/p/w342" + item.posterPath)
                     .into(holder.iv);
-            holder.iv.setOnClickListener(v -> {
+            if (item.voteAverage > 0) {
+                String txt = "★ " + item.getRating();
+                android.text.SpannableString span = new android.text.SpannableString(txt);
+                span.setSpan(new android.text.style.ForegroundColorSpan(0xFFFFD54F),
+                        0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                span.setSpan(new android.text.style.ForegroundColorSpan(0xFFFFFFFF),
+                        1, txt.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                holder.ratingBadge.setText(span);
+                holder.ratingBadge.setVisibility(View.VISIBLE);
+            } else {
+                holder.ratingBadge.setVisibility(View.GONE);
+            }
+            holder.titleTv.setText(item.getDisplayTitle());
+            holder.itemView.setOnClickListener(v -> {
                 android.content.Intent intent = new android.content.Intent(DetailActivity.this, DetailActivity.class);
                 intent.putExtra("media", item);
                 startActivity(intent);
@@ -1279,7 +1457,14 @@ public class DetailActivity extends AppCompatActivity {
 
         class VH extends androidx.recyclerview.widget.RecyclerView.ViewHolder {
             ImageView iv;
-            VH(ImageView iv) { super(iv); this.iv = iv; }
+            TextView ratingBadge;
+            TextView titleTv;
+            VH(View root, ImageView iv, TextView ratingBadge, TextView titleTv) {
+                super(root);
+                this.iv = iv;
+                this.ratingBadge = ratingBadge;
+                this.titleTv = titleTv;
+            }
         }
     }
 

@@ -26,18 +26,10 @@ class SplashActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        // Simple Fullscreen flags
-        @Suppress("DEPRECATION")
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_FULLSCREEN,
-            WindowManager.LayoutParams.FLAG_FULLSCREEN
-        )
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        )
+        // Fullscreen + hide status bar across notches/cutouts from launch
+        com.spytube.app.ui.theme.SystemUiHelper.hideStatusBar(window)
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            .hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
 
         setContentView(R.layout.activity_splash)
 

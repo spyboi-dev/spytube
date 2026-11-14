@@ -53,6 +53,7 @@ import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.safeTopBarPadding
 import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,7 +112,7 @@ fun DownloadsScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .safeTopBarPadding()
         ) {
             // Title with tabular count badge
             Row(

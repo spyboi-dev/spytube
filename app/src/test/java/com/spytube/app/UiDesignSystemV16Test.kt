@@ -3,11 +3,13 @@ package com.spytube.app
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.spytube.app.models.MediaItem
+import com.spytube.app.ui.components.GlassFloatingNavSpec
 import com.spytube.app.ui.components.projectMomentum
 import com.spytube.app.ui.components.rubberBand
 import com.spytube.app.ui.components.unwrapShortestAngleDelta
 import com.spytube.app.ui.theme.DarkExtendedColors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -198,5 +200,32 @@ class UiDesignSystemV16Test {
         val b = MediaItem().apply { title = rtl }
         assertEquals(emoji, a.displayTitle)
         assertEquals(rtl, b.displayTitle)
+    }
+
+    // ── Floating Liquid Glass Nav Spec ───────────────────────────────────
+
+    @Test
+    fun floatingNavSpec_enforcesElevatedIslandGeometryAndSnapBounds() {
+        assertTrue(GlassFloatingNavSpec.BarHeightDp >= 56)
+        assertTrue(GlassFloatingNavSpec.ActivePillHeightDp >= 48)
+        assertTrue(GlassFloatingNavSpec.BottomFloatPaddingDp >= 12)
+        assertTrue(GlassFloatingNavSpec.HorizontalInsetDp >= 16)
+        assertTrue(GlassFloatingNavSpec.BackdropBlurRadiusDp in 6..14)
+        assertTrue(GlassFloatingNavSpec.ActiveDropletBlurRadiusDp in 4..GlassFloatingNavSpec.BackdropBlurRadiusDp)
+        assertTrue(GlassFloatingNavSpec.OuterConvexScale > 1.0f)
+        assertTrue(GlassFloatingNavSpec.DropletConvexScale >= GlassFloatingNavSpec.OuterConvexScale)
+        assertTrue(GlassFloatingNavSpec.SearchOrbSizeDp == GlassFloatingNavSpec.BarHeightDp)
+        assertTrue(GlassFloatingNavSpec.SearchOrbGapDp >= 8)
+        assertTrue(GlassFloatingNavSpec.DropletBleedDp > 0)
+        assertTrue(GlassFloatingNavSpec.ChromaticDispersion > 0f)
+        assertTrue(GlassFloatingNavSpec.LensAmountDp > 0)
+
+        assertTrue(GlassFloatingNavSpec.shouldShowFloatingNav(0))
+        assertFalse(GlassFloatingNavSpec.shouldShowFloatingNav(420))
+
+        assertEquals(0, GlassFloatingNavSpec.resolveTargetTabIndex(-0.8f, 5))
+        assertEquals(2, GlassFloatingNavSpec.resolveTargetTabIndex(1.6f, 5))
+        assertEquals(4, GlassFloatingNavSpec.resolveTargetTabIndex(9.9f, 5))
+        assertEquals(-1, GlassFloatingNavSpec.resolveTargetTabIndex(0f, 0))
     }
 }

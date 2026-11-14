@@ -5,13 +5,12 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const TOP_FAST_SCRAPERS = [
   'k4khdhub',
-  'moviesdrive',
+  'k4khdhub-direct',
   'hdhub4u-direct',
+  'streamflix',
   'castle',
   'nitro',
-  'watchout',
-  'mahalala',
-  'streamflix'
+  'watchout'
 ];
 
 function getActiveKey() {
@@ -187,16 +186,24 @@ function parseSourceInfo(rawLabel, scraper, url = '') {
 
   const format = tags.length ? tags.join(' • ') : (quality !== 'Auto' ? quality : 'Adaptive Stream');
 
-  let language = 'Default';
-  if (qLower.includes('hindi') || qLower.includes('hin') || qLower.includes('हिन्दी')) language = 'Hindi';
-  else if (qLower.includes('english') || qLower.includes('eng')) language = 'English';
-  else if (qLower.includes('tamil') || qLower.includes('tam')) language = 'Tamil';
-  else if (qLower.includes('telugu') || qLower.includes('tel')) language = 'Telugu';
-  else if (qLower.includes('bengali') || qLower.includes('ben')) language = 'Bengali';
-  else if (qLower.includes('malayalam') || qLower.includes('mal')) language = 'Malayalam';
-  else if (qLower.includes('kannada') || qLower.includes('kan')) language = 'Kannada';
-  else if (qLower.includes('korean') || qLower.includes('kor')) language = 'Korean';
-  else if (qLower.includes('japanese') || qLower.includes('jpn')) language = 'Japanese';
+  const detectedLangs = [];
+  if (qLower.includes('hindi') || qLower.includes('hin') || qLower.includes('हिन्दी')) detectedLangs.push('Hindi');
+  if (qLower.includes('english') || qLower.includes('eng')) detectedLangs.push('English');
+  if (qLower.includes('tamil') || qLower.includes('tam')) detectedLangs.push('Tamil');
+  if (qLower.includes('telugu') || qLower.includes('tel')) detectedLangs.push('Telugu');
+  if (qLower.includes('bengali') || qLower.includes('ben')) detectedLangs.push('Bengali');
+  if (qLower.includes('malayalam') || qLower.includes('mal')) detectedLangs.push('Malayalam');
+  if (qLower.includes('kannada') || qLower.includes('kan')) detectedLangs.push('Kannada');
+  if (qLower.includes('marathi') || qLower.includes('mar')) detectedLangs.push('Marathi');
+  if (qLower.includes('punjabi') || qLower.includes('pan')) detectedLangs.push('Punjabi');
+  if (qLower.includes('gujarati') || qLower.includes('guj')) detectedLangs.push('Gujarati');
+  if (qLower.includes('korean') || qLower.includes('kor')) detectedLangs.push('Korean');
+  if (qLower.includes('japanese') || qLower.includes('jpn') || qLower.includes('jap')) detectedLangs.push('Japanese');
+  if (qLower.includes('spanish') || qLower.includes('spa')) detectedLangs.push('Spanish');
+  if (qLower.includes('french') || qLower.includes('fre') || qLower.includes('fra')) detectedLangs.push('French');
+  if (qLower.includes('german') || qLower.includes('ger') || qLower.includes('deu')) detectedLangs.push('German');
+
+  const language = detectedLangs.length ? detectedLangs.join(', ') : 'Default';
 
   const isDirectProvider =
     scraper === 'k4khdhub' ||
@@ -397,7 +404,12 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl, is
             playableUrl.includes('storage.googleapis.com') ||
             (playableUrl.includes('.workers.dev/') && !playableUrl.includes('catflix.nxstreamhub.workers.dev'));
 
-          const finalStreamUrl = isDirectFile
+          const needsStreamProxy =
+            isDirectFile ||
+            playableUrl.includes('catflix.nxstreamhub.workers.dev') ||
+            playableUrl.includes('nxstreamhub.workers.dev');
+
+          const finalStreamUrl = needsStreamProxy
             ? `/api/stream-proxy?url=${encodeURIComponent(playableUrl)}&ref=https%3A%2F%2Fnxsha.space%2F`
             : playableUrl;
           const safeDownloadUrl = playableUrl;
@@ -448,10 +460,318 @@ async function queryScraper(scraper, tmdbId, type, season, episode, embedUrl, is
   }
 }
 
+function rot13(s) {
+  return s.replace(/[a-zA-Z]/g, c => {
+    const base = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode((c.charCodeAt(0) - base + 13) % 26 + base);
+  });
+}
+
+function decodeGreenMotorsToken(token) {
+  try {
+    const s1 = Buffer.from(token, 'base64').toString('utf8');
+    const s2 = Buffer.from(s1, 'base64').toString('utf8');
+    const s3 = rot13(s2);
+    const s4 = Buffer.from(s3, 'base64').toString('utf8');
+    const json = JSON.parse(s4);
+    if (!json.o) return null;
+    return Buffer.from(json.o, 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function resolveHubCloud(buttonUrl, pageReferer = '') {
+  try {
+    let hubUrl = buttonUrl;
+
+    if (hubUrl.includes('greenmotors')) {
+      const res = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': pageReferer || 'https://4khdhub.one/' },
+        signal: AbortSignal.timeout(5500)
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const tokenMatch = html.match(/s\(\s*['"]o['"]\s*,\s*['"]([^'"]+)['"]/);
+        if (tokenMatch) {
+          const decoded = decodeGreenMotorsToken(tokenMatch[1]);
+          if (decoded) hubUrl = decoded;
+        }
+      }
+    }
+
+    if (!hubUrl) return null;
+
+    if (
+      hubUrl.includes('.mkv') ||
+      hubUrl.includes('.mp4') ||
+      hubUrl.includes('.cloudflarestorage.com') ||
+      hubUrl.includes('storage.googleapis.com') ||
+      hubUrl.includes('video-downloads.googleusercontent.com')
+    ) {
+      return hubUrl;
+    }
+
+    if (!hubUrl.includes('hubcloud') && !hubUrl.includes('hubdrive') && !hubUrl.includes('gamerxyt')) {
+      return null;
+    }
+
+    let res1 = null;
+    try {
+      res1 = await fetch(hubUrl, {
+        headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' },
+        signal: AbortSignal.timeout(5000)
+      });
+    } catch (_) {}
+
+    if ((!res1 || !res1.ok) && hubUrl.includes('hubcloud.pw')) {
+      for (const mirror of ['hubcloud.ist', 'hubcloud.club', 'hubcloud.co']) {
+        try {
+          const mirrorUrl = hubUrl.replace('hubcloud.pw', mirror);
+          const mRes = await fetch(mirrorUrl, {
+            headers: { 'User-Agent': USER_AGENT, 'Referer': 'https://greenmotors.cc/' },
+            signal: AbortSignal.timeout(4000)
+          });
+          if (mRes && mRes.ok) {
+            res1 = mRes;
+            hubUrl = mirrorUrl;
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!res1 || !res1.ok) return null;
+    const html1 = await res1.text();
+
+    const gamerMatch = html1.match(/href=["'](https:\/\/gamerxyt\.com\/hubcloud\.php\?[^"']+)["']/);
+    const gamerUrl = gamerMatch ? gamerMatch[1].replace(/&amp;/g, '&') : null;
+
+    let finalHtml = html1;
+    if (gamerUrl) {
+      try {
+        const res2 = await fetch(gamerUrl, {
+          headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl },
+          signal: AbortSignal.timeout(5000)
+        });
+        if (res2.ok) {
+          finalHtml = await res2.text();
+        }
+      } catch (_) {}
+    }
+
+    const r2Match = finalHtml.match(/href=["'](https:\/\/[^"']*\.cloudflarestorage\.com[^"']+)["']/i);
+    if (r2Match) return r2Match[1].replace(/&amp;/g, '&');
+
+    const gcsMatch = finalHtml.match(/href=["'](https:\/\/storage\.googleapis\.com\/[^"']+)["']/i);
+    if (gcsMatch) return gcsMatch[1].replace(/&amp;/g, '&');
+
+    const guserMatch = finalHtml.match(/href=["'](https:\/\/video-downloads\.googleusercontent\.com\/[^"']+)["']/i);
+    if (guserMatch) return guserMatch[1].replace(/&amp;/g, '&');
+
+    const workersMatch = finalHtml.match(/href=["'](https:\/\/[^"']*\.workers\.dev\/[^"']+)["']/i);
+    if (workersMatch) return workersMatch[1].replace(/&amp;/g, '&');
+
+    const gpdlMatch = finalHtml.match(/href=["'](https:\/\/gpdl\.hubcloud\.[^/]+\/[^"']+)["']/i);
+    if (gpdlMatch) return gpdlMatch[1].replace(/&amp;/g, '&');
+
+    const ffMatch = finalHtml.match(/href=["'](https:\/\/fuckingfast\.[^/]+\/[^"']+)["']/i);
+    if (ffMatch) return ffMatch[1].replace(/&amp;/g, '&');
+
+    const pixelMatch = finalHtml.match(/href=["'](https:\/\/pixeldrain\.[^/]+\/u\/([a-zA-Z0-9_-]+))["']/i);
+    if (pixelMatch && pixelMatch[2] !== 'negn6f') return `https://pixeldrain.dev/api/file/${pixelMatch[2]}`;
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function query4KHDHubDirectStreams(title, isTv, season, episode) {
+  if (!title) return [];
+  try {
+    const cleanTitle = title
+      .replace(/\(\d{4}\)/g, '')
+      .replace(/[:\-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const query = encodeURIComponent(cleanTitle);
+    const searchUrl = `https://4khdhub.one/?s=${query}`;
+
+    let searchRes = await fetch(searchUrl, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(6500)
+    });
+    if (!searchRes.ok) return [];
+    let searchHtml = await searchRes.text();
+
+    const cardRegex = /<a\s+href="([^"]+)"\s+class="movie-card"[^>]*>([\s\S]*?)<\/a>/g;
+    let cards = [];
+    let cardMatch;
+    while ((cardMatch = cardRegex.exec(searchHtml)) !== null) {
+      const href = cardMatch[1];
+      const cardInner = cardMatch[2];
+      const titleMatch = cardInner.match(/<h3\s+class="movie-card-title">([^<]+)<\/h3>/);
+      const cardTitle = titleMatch ? titleMatch[1].trim() : '';
+      const isCardTv = cardInner.includes('Series') || cardInner.includes('Season') || href.includes('-series-') || href.includes('-season-');
+      const formats = [...cardInner.matchAll(/<span\s+class="movie-card-format"[^>]*>([^<]+)<\/span>/g)].map(m => m[1]);
+      cards.push({ href, title: cardTitle, isCardTv, formats });
+    }
+
+    if (cards.length === 0 && (title.includes(':') || title.includes('-'))) {
+      const sub = title.split(/[:\-]/).pop().replace(/\(\d{4}\)/g, '').trim();
+      if (sub.length > 2) {
+        const subRes = await fetch(`https://4khdhub.one/?s=${encodeURIComponent(sub)}`, {
+          headers: { 'User-Agent': USER_AGENT },
+          signal: AbortSignal.timeout(5000)
+        });
+        if (subRes.ok) {
+          const subHtml = await subRes.text();
+          while ((cardMatch = cardRegex.exec(subHtml)) !== null) {
+            const href = cardMatch[1];
+            const cardInner = cardMatch[2];
+            const titleMatch = cardInner.match(/<h3\s+class="movie-card-title">([^<]+)<\/h3>/);
+            const cardTitle = titleMatch ? titleMatch[1].trim() : '';
+            const isCardTv = cardInner.includes('Series') || cardInner.includes('Season') || href.includes('-series-') || href.includes('-season-');
+            const formats = [...cardInner.matchAll(/<span\s+class="movie-card-format"[^>]*>([^<]+)<\/span>/g)].map(m => m[1]);
+            cards.push({ href, title: cardTitle, isCardTv, formats });
+          }
+        }
+      }
+    }
+
+    if (cards.length === 0) return [];
+
+    const normSearch = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+    let matchUrl = null;
+
+    for (const c of cards) {
+      const normCard = c.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (isTv === c.isCardTv && normCard === normSearch) {
+        matchUrl = c.href;
+        break;
+      }
+    }
+
+    if (!matchUrl) {
+      for (const c of cards) {
+        const normCard = c.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (isTv === c.isCardTv && (normCard.includes(normSearch) || normSearch.includes(normCard))) {
+          matchUrl = c.href;
+          break;
+        }
+      }
+    }
+
+    if (!matchUrl) {
+      const searchWords = cleanTitle.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
+      let bestCard = null;
+      let maxScore = 0;
+      for (const c of cards) {
+        const cardWords = c.title.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
+        let score = searchWords.filter(sw => cardWords.some(cw => cw.includes(sw) || sw.includes(cw))).length;
+        if (isTv === c.isCardTv) score += 2;
+        if (c.formats.some(f => /2160|4k/i.test(f))) score += 1;
+        if (score > maxScore) {
+          maxScore = score;
+          bestCard = c;
+        }
+      }
+      if (bestCard && maxScore > 0) {
+        matchUrl = bestCard.href;
+      }
+    }
+
+    if (!matchUrl && cards.length === 1) {
+      matchUrl = cards[0].href;
+    }
+
+    if (!matchUrl) return [];
+    if (!matchUrl.startsWith('http')) matchUrl = `https://4khdhub.one${matchUrl}`;
+
+    const movieRes = await fetch(matchUrl, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(7500)
+    });
+    if (!movieRes.ok) return [];
+    const movieHtml = await movieRes.text();
+
+    const headerRegex = /<div\s+class="download-header[^>]*data-file-id="([^"]+)"[^>]*>([\s\S]*?)<\/div>\s*<svg/g;
+    let headerMatch;
+    const candidates = [];
+
+    while ((headerMatch = headerRegex.exec(movieHtml)) !== null) {
+      const fileId = headerMatch[1];
+      const headerContent = headerMatch[2];
+
+      const titleMatch = headerContent.match(/<div\s+class="flex-1[^>]*>([\s\S]*?)<\/div>/);
+      const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+      const fullHeaderText = (rawTitle + ' ' + headerContent).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+      if (isTv && season != null) {
+        const sMatch = fullHeaderText.match(/S0?(\d+)/i) || fullHeaderText.match(/Season\s*(\d+)/i);
+        if (sMatch && parseInt(sMatch[1], 10) !== season) {
+          continue;
+        }
+      }
+
+      const contentIdx = movieHtml.indexOf(`id="content-${fileId}"`);
+      if (contentIdx === -1) continue;
+      const contentBlock = movieHtml.slice(contentIdx, contentIdx + 2500);
+
+      const hubCloudMatch = contentBlock.match(/<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?HubCloud[\s\S]*?<\/a>/i);
+      const fallbackMatch = contentBlock.match(/href="([^"]*(?:greenmotors|hubcloud|hubdrive)[^"]*)"/i);
+      const linkUrl = hubCloudMatch ? hubCloudMatch[1] : (fallbackMatch ? fallbackMatch[1] : null);
+      if (!linkUrl) continue;
+
+      const cleanContent = contentBlock.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const fullTextWithContent = (fullHeaderText + ' ' + cleanContent);
+      const info = parseSourceInfo(fullTextWithContent, 'k4khdhub-direct', linkUrl);
+      candidates.push({ fileId, linkUrl, fullHeaderText: fullTextWithContent, info });
+    }
+
+    const resolved = await Promise.all(
+      candidates.map(async (cand, idx) => {
+        let directUrl = null;
+        try {
+          directUrl = await resolveHubCloud(cand.linkUrl, matchUrl);
+        } catch (_) {}
+
+        const finalStreamUrl = directUrl
+          ? (directUrl.includes('cloudflarestorage.com') || directUrl.includes('storage.googleapis.com')
+              ? `/api/stream-proxy?url=${encodeURIComponent(directUrl)}&ref=${encodeURIComponent(matchUrl)}`
+              : directUrl)
+          : `/api/stream-proxy?url=${encodeURIComponent(cand.linkUrl)}&ref=${encodeURIComponent(matchUrl)}`;
+
+        const isDirectFile = !finalStreamUrl.includes('.m3u8');
+        return {
+          id: `spytube-4kdirect-${idx}`,
+          url: finalStreamUrl,
+          downloadUrl: directUrl || cand.linkUrl,
+          quality: cand.info.quality,
+          height: cand.info.height,
+          size: cand.info.size,
+          format: cand.info.format,
+          language: cand.info.language,
+          scraperName: 'SPYTube 4KHDHub',
+          rawLabel: cand.fullHeaderText,
+          isHls: !isDirectFile
+        };
+      })
+    );
+
+    return resolved.filter(Boolean);
+  } catch (e) {
+    console.error('query4KHDHubDirectStreams error:', e);
+    return [];
+  }
+}
+
 export async function onRequest(context) {
   const { request } = context;
   const url = new URL(request.url);
   const tmdbId = url.searchParams.get('tmdbId');
+  const title = url.searchParams.get('title') || '';
   const type = url.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
   const season = url.searchParams.get('season') ? parseInt(url.searchParams.get('season'), 10) : null;
   const episode = url.searchParams.get('episode') ? parseInt(url.searchParams.get('episode'), 10) : null;
@@ -468,12 +788,15 @@ export async function onRequest(context) {
     ? `https://nxsha.space/embed/tv/${tmdbId}/${season || 1}/${episode || 1}?lang=${lang}`
     : `https://nxsha.space/embed/movie/${tmdbId}?lang=${lang}`;
 
+  // Start scraper queries in parallel including 4KHDHub direct releases
   const scraperPromises = TOP_FAST_SCRAPERS.map(s => queryScraper(s, tmdbId, type, season, episode, embedUrl));
   const subPromise = fetchSubtitles(tmdbId, type === 'tv', season || 1, episode || 1);
+  const direct4kPromise = title ? query4KHDHubDirectStreams(title, type === 'tv', season || 1, episode || 1) : Promise.resolve([]);
 
-  const [results, stremioSubs] = await Promise.all([
+  const [results, stremioSubs, direct4kResults] = await Promise.all([
     Promise.allSettled(scraperPromises),
-    subPromise
+    subPromise,
+    direct4kPromise
   ]);
 
   const allSources = [];
@@ -484,6 +807,10 @@ export async function onRequest(context) {
       if (r.value.sources) allSources.push(...r.value.sources);
       if (r.value.subtitles) allSubtitles.push(...r.value.subtitles);
     }
+  }
+
+  if (Array.isArray(direct4kResults) && direct4kResults.length > 0) {
+    allSources.push(...direct4kResults);
   }
 
   // Prefer Cloudflare R2 and Google Video Downloads before Workers prior to deduplication

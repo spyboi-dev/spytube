@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Environment
 import android.util.Log
 import android.widget.Toast
-import com.spytube.app.api.HiCineClient
 import com.spytube.app.api.NxShaExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,63 +147,6 @@ object HiCineDownloadManager {
         }
     }
 
-    // ── Token Resolution ───────────────────────────────────────────
-
-    
-    suspend fun getTokens(link: HiCineDownloadLink): HiCineTokenResponse? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val encodedVcloud = URLEncoder.encode(link.vcloudUrl, "UTF-8")
-                val tokenUrl = "${link.workerUrl}/api/links?vcloud=$encodedVcloud"
-                Log.d(TAG, "Fetching tokens: $tokenUrl")
-                HiCineClient.workerService.getTokens(tokenUrl)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to get tokens", e)
-                null
-            }
-        }
-    }
-
-    
-    suspend fun resolveDownloadUrl(
-        link: HiCineDownloadLink,
-        tokenResponse: HiCineTokenResponse,
-        serverType: String = "fsl"
-    ): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val token = tokenResponse.tokens?.get(serverType) ?: run {
-                    // Fallback: try any available server
-                    tokenResponse.tokens?.entries?.firstOrNull()?.value
-                } ?: return@withContext null
-
-                val encodedVcloud = URLEncoder.encode(link.vcloudUrl, "UTF-8")
-                val goUrl = "${link.workerUrl}/go?type=$serverType" +
-                        "&vcloud=$encodedVcloud" +
-                        "&ts=${token.ts}" +
-                        "&sig=${token.sig}"
-
-                Log.d(TAG, "Resolving redirect: $goUrl")
-
-                // Follow the 302 manually to extract Location header
-                val conn = URL(goUrl).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 10_000
-                conn.connect()
-
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-
-                Log.d(TAG, "Resolved to: $location")
-                location
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to resolve download URL", e)
-                null
-            }
-        }
-    }
-
     // ── Android DownloadManager Integration ────────────────────────
 
     
@@ -220,48 +162,10 @@ object HiCineDownloadManager {
         episode: Int = 0,
         replaceDownloadId: Long? = null
     ): Long? {
-        val downloadUrl: String
+        val downloadUrl = link.workerUrl.replace(" ", "%20")
+        if (downloadUrl.isBlank()) return null
 
-        if (link.source == "4KHDHub" || link.source == "VidVault" || link.source == "NxSha") {
-            // 4KHDHub, VidVault, and NxSha already provide the direct/streaming link in workerUrl
-            downloadUrl = link.workerUrl.replace(" ", "%20")
-            if (downloadUrl.isBlank()) return null
-        } else {
-            // Step 1: Get tokens (HiCine)
-            val tokenResponse = getTokens(link)
-            if (tokenResponse == null) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Failed to get download servers", Toast.LENGTH_SHORT).show()
-                }
-                return null
-            }
-
-            // Step 2: Pick best server
-            val serverType = tokenResponse.tokens?.keys?.let { keys ->
-                when {
-                    "fsl" in keys -> "fsl"
-                    "fsl2" in keys -> "fsl2"
-                    else -> keys.firstOrNull()
-                }
-            } ?: run {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "No download servers available", Toast.LENGTH_SHORT).show()
-                }
-                return null
-            }
-
-            // Step 3: Resolve final URL
-            val resolved = resolveDownloadUrl(link, tokenResponse, serverType)
-            if (resolved.isNullOrBlank()) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Failed to resolve download link", Toast.LENGTH_SHORT).show()
-                }
-                return null
-            }
-            downloadUrl = resolved.replace(" ", "%20")
-        }
-
-        // Step 4: Enqueue in Android DownloadManager
+        // Enqueue in Android DownloadManager
         return withContext(Dispatchers.Main) {
             try {
                 val sanitizedTitle = title.replace(Regex("[^a-zA-Z0-9()\\-_ ]"), "").trim()
@@ -280,23 +184,15 @@ object HiCineDownloadManager {
                 val downloadReq = PRDownloader.download(downloadUrl, dirPath, fileName)
                     .setHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
-                if (link.source == "4KHDHub") {
-                    if (downloadUrl.contains("fuckingfast.co") || downloadUrl.contains("fuckingfast.net")) {
-                        downloadReq.setHeader("Referer", "https://fuckingfast.net/")
-                    } else if (downloadUrl.contains("hubcloud") || downloadUrl.contains("gpdl")) {
-                        downloadReq.setHeader("Referer", "https://hubcloud.ist/")
-                    }
-                } else if (link.source == "NxSha") {
+                if (downloadUrl.contains("fuckingfast.co") || downloadUrl.contains("fuckingfast.net")) {
+                    downloadReq.setHeader("Referer", "https://fuckingfast.net/")
+                } else if (downloadUrl.contains("hubcloud") || downloadUrl.contains("gpdl")) {
+                    downloadReq.setHeader("Referer", "https://hubcloud.ist/")
+                } else if (downloadUrl.contains("nxsha.space") || link.source == "NxSha") {
                     val embedUrl = if (isTv) "https://nxsha.space/embed/tv/$tmdbId/$season/$episode?lang=hi"
                                   else "https://nxsha.space/embed/movie/$tmdbId?lang=hi"
                     downloadReq.setHeader("Referer", embedUrl)
                     downloadReq.setHeader("Origin", "https://nxsha.space")
-                } else if (link.source == "VidVault") {
-                    downloadReq.setHeader("Referer", "https://vidvault.to/")
-                    downloadReq.setHeader("Origin", "https://vidvault.to")
-                } else {
-                    downloadReq.setHeader("Referer", "https://vidvault.ru/")
-                    downloadReq.setHeader("Origin", "https://vidvault.ru")
                 }
 
                 val downloadId = downloadReq.build()
@@ -348,28 +244,63 @@ object HiCineDownloadManager {
     @JvmStatic
     fun searchDownloadsBlocking(searchTitle: String, tmdbId: String, isTv: Boolean, season: Int?, episode: Int?): List<HiCineDownloadLink> {
         return kotlinx.coroutines.runBlocking {
-            val links = try {
-                com.spytube.app.api.FourKHDHubClient.fetchLinks(
-                    searchTitle = searchTitle,
-                    tmdbId = tmdbId,
-                    isTv = isTv,
-                    season = season,
-                    episode = episode
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "4KHDHub download search failed", e)
-                emptyList()
+            val combined = mutableListOf<HiCineDownloadLink>()
+            val fourKJob = async(Dispatchers.IO) {
+                try {
+                    com.spytube.app.api.FourKHDHubClient.fetchLinks(
+                        searchTitle = searchTitle,
+                        tmdbId = tmdbId,
+                        isTv = isTv,
+                        season = season,
+                        episode = episode
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "4KHDHub download search failed", e)
+                    emptyList<HiCineDownloadLink>()
+                }
             }
 
-            links.sortedWith(compareByDescending { link ->
+            val directJob = async(Dispatchers.IO) {
+                try {
+                    com.spytube.app.api.NxShaExtractor.fetchDirectDownloadLinks(
+                        tmdbId = tmdbId,
+                        isTv = isTv,
+                        season = season,
+                        episode = episode,
+                        title = searchTitle
+                    )
+                } catch (e: Exception) {
+                    emptyList<HiCineDownloadLink>()
+                }
+            }
+
+            val fourKLinks = fourKJob.await()
+            val directLinks = directJob.await()
+
+            combined.addAll(fourKLinks)
+            // Add any additional qualities/releases from direct links not already covered
+            for (dl in directLinks) {
+                if (combined.none { it.quality.equals(dl.quality, ignoreCase = true) && it.size.equals(dl.size, ignoreCase = true) }) {
+                    combined.add(dl)
+                }
+            }
+
+            combined.sortedWith(compareByDescending<HiCineDownloadLink> { link ->
                 when (link.quality.lowercase()) {
                     "4k", "2160p" -> 2160
+                    "1440p" -> 1440
                     "1080p" -> 1080
                     "720p" -> 720
                     "480p" -> 480
                     "360p" -> 360
                     else -> 0
                 }
+            }.thenByDescending {
+                val m = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(it.size)
+                if (m != null) {
+                    val num = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                    if (m.groupValues[2].equals("GB", ignoreCase = true)) (num * 1024).toLong() else num.toLong()
+                } else 0L
             })
         }
     }
@@ -504,9 +435,6 @@ object HiCineDownloadManager {
             } else if (oldUrl.contains("nxsha.space")) {
                 downloadReq.setHeader("Referer", "https://nxsha.space/")
                 downloadReq.setHeader("Origin", "https://nxsha.space")
-            } else if (oldUrl.contains("vidvault")) {
-                downloadReq.setHeader("Referer", "https://vidvault.to/")
-                downloadReq.setHeader("Origin", "https://vidvault.to")
             }
 
             var newId = 0

@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.spytube.app.models.CinefyCache
+import com.spytube.app.models.PlaybackResumeStore
 import com.spytube.app.models.FavoritesManager
 import com.spytube.app.models.MediaItem
 import com.spytube.app.ui.theme.Black
@@ -303,7 +303,7 @@ fun ContinueWatchingCard(
     val playInteractionSource = remember { MutableInteractionSource() }
 
     val itemTitle = mediaItem.displayTitle ?: ""
-    val resumeSeconds = remember(itemTitle) { CinefyCache.getPosition(context, itemTitle) }
+    val resumeSeconds = remember(itemTitle) { PlaybackResumeStore.getPosition(context, itemTitle) }
     val estimatedDuration = if (mediaItem.isTv) 2520f else 5400f
     val progressFraction = if (resumeSeconds > 5f) {
         (resumeSeconds / estimatedDuration).coerceIn(0.05f, 0.98f)
