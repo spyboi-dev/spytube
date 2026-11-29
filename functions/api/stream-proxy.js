@@ -219,6 +219,25 @@ export async function onRequest(context) {
     });
   }
 
+  // CAP FIX: for plain video files on direct cloud storage (signed R2 / GCS URLs, no Referer needed),
+  // hand the browser / download manager the file URL itself. Every range chunk then goes straight to
+  // storage and no longer counts as a Pages Function request. HLS playlists still go through the proxy
+  // below because their segment URLs must be rewritten.
+  if (
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl) &&
+    !/\.m3u8(\?|$)/i.test(targetUrl)
+  ) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        'Location': targetUrl,
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store'
+      }
+    });
+  }
+
   const range = request.headers.get('range');
   const isDirectCloudOrigin = /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl);
   const headers = {
