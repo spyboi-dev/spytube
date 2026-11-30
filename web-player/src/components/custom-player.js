@@ -9,6 +9,7 @@
  * - Screen Lock mode with "Tap / Drag Up to Unlock" floating pill
  * - Video Resize modes: Fit (contain), Zoom (cover), Fill (stretch)
  * - Liquid Glass floating windows (Video Quality, 2-Column Audio & Subtitles, Playback Speed, Episodes)
+ * - Cast to TV: Chromecast/Android TV (Remote Playback API) & AirPlay (Safari/iOS target picker)
  * - Mobile-first alignment: dead-center playback controls, fixed portal modals on small viewports
  */
 
@@ -177,6 +178,9 @@ export function createCustomPlayer({
           </div>
 
           <div class="custom-player-top-actions">
+            <button class="custom-player-icon-btn btn-cast" title="Cast to TV" style="display:none">
+              <svg viewBox="0 0 24 24"><path fill="currentColor" d="M1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11zm20-7H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>
+            </button>
             <button class="custom-player-icon-btn btn-player-download" title="Download">
               <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
             </button>
@@ -324,6 +328,7 @@ export function createCustomPlayer({
   const fullscreenBtn = playerEl.querySelector('.btn-fullscreen');
   const fullscreenTopBtn = playerEl.querySelector('.btn-fullscreen-top');
   const pipBtn = playerEl.querySelector('.btn-pip');
+  const castBtn = playerEl.querySelector('.btn-cast');
   const lockBtn = playerEl.querySelector('.btn-lock');
   const playerDownloadBtn = playerEl.querySelector('.btn-player-download');
   const modalsContainer = playerEl.querySelector('.custom-player-modals');
@@ -835,6 +840,138 @@ export function createCustomPlayer({
   } else {
     pipBtn.style.display = 'none';
   }
+
+  // ── Cast to TV: Chromecast / Android TV (Remote Playback API) & AirPlay (Safari) ──
+  // A TV fetches the stream URL itself, so casting only works with a directly fetchable
+  // URL. Every playback URL here goes through /api/stream-proxy (cors=1, 206 + CORS),
+  // which also applies required upstream headers server-side - so proxied streams are
+  // castable. MSE pipelines (hls.js, MKV remux) cannot be remoted themselves, so the TV
+  // gets the underlying stream URL through a hidden probe element. Limits: the default
+  // cast receiver cannot send custom headers and does not get our subtitle/audio picks.
+  let castProbe = null;
+  let castWatchId = null;
+  let castAvailable = false;
+  let airplayAvailable = false;
+  let isCasting = false;
+  let pendingCastStartAt = 0;
+  const forceCastBtn = (() => { try { return localStorage.getItem('spytube.cast') === 'force'; } catch (_) { return false; } })();
+
+  function updateCastBtnVisibility() {
+    castBtn.style.display = (castAvailable || airplayAvailable || forceCastBtn) ? 'flex' : 'none';
+  }
+
+  function setCastingState(on) {
+    isCasting = on;
+    castBtn.classList.toggle('cast-active', on);
+    castBtn.title = on ? 'Casting to TV (tap to manage)' : 'Cast to TV';
+    if (on) {
+      statusText.textContent = 'Playing on TV';
+      statusText.style.display = 'inline-block';
+    } else if (statusText.textContent === 'Playing on TV' || statusText.textContent === 'Connecting to TV...') {
+      statusText.textContent = '';
+      statusText.style.display = 'none';
+    }
+  }
+
+  function resumeFromCast() {
+    const resumeT = castProbe && castProbe.currentTime > 1 ? castProbe.currentTime : 0;
+    setCastingState(false);
+    if (resumeT > 1 && (mkvMseInstance || hls) && allSources[currentSourceIndex]) {
+      // MSE pipelines do not track the TV's position - reload the same source at it
+      loadSource(allSources[currentSourceIndex], resumeT, true);
+    } else {
+      if (resumeT > 1) { try { video.currentTime = resumeT; } catch (_) {} }
+      video.play().catch(() => {});
+    }
+  }
+
+  function ensureCastProbe() {
+    if (castProbe) return castProbe;
+    castProbe = document.createElement('video');
+    castProbe.style.display = 'none';
+    castProbe.setAttribute('aria-hidden', 'true');
+    castProbe.preload = 'metadata';
+    playerEl.appendChild(castProbe);
+    castProbe.remote.addEventListener('connecting', () => {
+      statusText.textContent = 'Connecting to TV...';
+      statusText.style.display = 'inline-block';
+    });
+    castProbe.remote.addEventListener('connect', () => {
+      setCastingState(true);
+      try { video.pause(); } catch (_) {}
+      showControls();
+      // m3u8 probes never fire loadedmetadata in Chrome - seek the receiver on connect instead
+      if (pendingCastStartAt > 1) {
+        try { castProbe.currentTime = pendingCastStartAt; } catch (_) {}
+        pendingCastStartAt = 0;
+      }
+    });
+    castProbe.remote.addEventListener('disconnect', () => resumeFromCast());
+    return castProbe;
+  }
+
+  function onCastClick(e) {
+    e.stopPropagation();
+    // AirPlay (Safari/iOS): system target picker on the main video element.
+    // Safari can AirPlay MSE content itself, and playback is native on iOS anyway.
+    if (typeof video.webkitShowPlaybackTargetPicker === 'function' &&
+        (airplayAvailable || !(video.remote && typeof video.remote.prompt === 'function'))) {
+      video.webkitShowPlaybackTargetPicker();
+      return;
+    }
+    if (!(video.remote && typeof video.remote.prompt === 'function')) return;
+    if (isCasting) {
+      // Re-open the picker so the user can stop casting or switch device
+      castProbe.remote.prompt().catch(() => {});
+      return;
+    }
+    if (!currentCastUrl) {
+      statusText.textContent = 'Stream still loading - try again in a moment';
+      statusText.style.display = 'inline-block';
+      return;
+    }
+    ensureCastProbe();
+    if (castProbe.getAttribute('src') !== currentCastUrl) {
+      castProbe.src = currentCastUrl;
+    }
+    pendingCastStartAt = video.currentTime > 1 ? video.currentTime : 0;
+    const syncTime = () => {
+      try {
+        if (pendingCastStartAt > 1) {
+          castProbe.currentTime = pendingCastStartAt;
+          pendingCastStartAt = 0;
+        }
+      } catch (_) {}
+    };
+    if (castProbe.readyState >= 1) syncTime();
+    else castProbe.addEventListener('loadedmetadata', syncTime, { once: true });
+    castProbe.remote.prompt().catch((err) => {
+      if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) return; // picker cancelled
+      console.warn('Cast prompt failed:', err);
+      statusText.textContent = 'Could not start casting';
+      statusText.style.display = 'inline-block';
+    });
+  }
+
+  castBtn.addEventListener('click', onCastClick);
+
+  // Chromecast / Android TV availability (Chrome, Edge, Android Chrome)
+  if (video.remote && typeof video.remote.watchAvailability === 'function') {
+    ensureCastProbe();
+    castProbe.remote.watchAvailability((available) => {
+      castAvailable = Boolean(available);
+      updateCastBtnVisibility();
+    }).then((id) => { castWatchId = id; }).catch(() => { /* remote playback unsupported */ });
+  }
+
+  // AirPlay availability (Safari / iOS)
+  if (window.WebKitPlaybackTargetAvailabilityEvent && typeof video.webkitShowPlaybackTargetPicker === 'function') {
+    video.addEventListener('webkitplaybacktargetavailabilitychanged', (ev) => {
+      airplayAvailable = ev.availability === 'available';
+      updateCastBtnVisibility();
+    });
+  }
+  updateCastBtnVisibility();
 
   // ── Liquid Glass Floating Windows (matching GlassWindow & SheetRow in PlayerActivity.kt) ──
   function setActiveActionBtn(activeBtn) {
@@ -1501,11 +1638,13 @@ export function createCustomPlayer({
 
   // ── Source Loader & Hls.js ──────────────────────────────────
   let streamLoadTimeout = null;
+  let currentCastUrl = null; // absolute, directly-fetchable URL of the current source (for casting)
   let nativeListenersCleanup = null;
   let loadGen = 0;
 
   function cleanupMedia() {
     loadGen++;
+    currentCastUrl = null;
     clearTimeout(streamLoadTimeout);
     streamLoadTimeout = null;
     if (typeof nativeListenersCleanup === 'function') {
@@ -1532,6 +1671,8 @@ export function createCustomPlayer({
   function loadSource(source, restoreTime = null, autoPlay = true) {
     if (!source || !source.url) return;
     const streamUrl = source.url;
+    try { currentCastUrl = new URL(streamUrl, window.location.origin).href; } catch (_) {}
+    if (castProbe && !isCasting) { try { castProbe.src = currentCastUrl; } catch (_) {} }
     setLoadingState(true, `Connecting to ${source.quality || 'HD'} stream...`);
     errorWrap.style.display = 'none';
 
@@ -1845,6 +1986,8 @@ export function createCustomPlayer({
         if (myGen !== loadGen || hasResolved) return;
 
         finalVideoUrlRef = finalVideoUrl;
+        try { currentCastUrl = new URL(finalVideoUrl, window.location.origin).href; } catch (_) {}
+        if (castProbe && !isCasting) { try { castProbe.src = currentCastUrl; } catch (_) {} }
 
         // MKV releases (HEVC/AVC + E-AC-3/AC-3/DTS/TrueHD) -> stream through MSE remuxer first so audio
         // is decoded/transcoded to AAC and video is passed through (or decoded in WASM HEVC if hardware MSE rejects it).
@@ -2163,6 +2306,9 @@ export function createCustomPlayer({
       if (video.paused) togglePlay();
     },
     destroy() {
+      try { if (castProbe && castWatchId !== null && castProbe.remote) castProbe.remote.cancelWatchAvailability(castWatchId); } catch (_) {}
+      try { if (castProbe) { castProbe.pause(); castProbe.removeAttribute('src'); castProbe.load(); castProbe.remove(); } } catch (_) {}
+      castProbe = null;
       cleanupMedia();
       clearTimeout(hideControlsTimer);
       clearTimeout(singleTapTimer);

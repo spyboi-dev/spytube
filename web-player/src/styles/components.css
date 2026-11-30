@@ -2673,6 +2673,14 @@
   text-shadow: 0 1px 8px rgba(0,0,0,0.65);
 }
 .custom-player-status-text { opacity: 0.75; font-size: 0.72rem; }
+/* Cast button: red + glow while a cast session is live */
+.custom-player-icon-btn.btn-cast.cast-active {
+  color: #E50914;
+  filter: drop-shadow(0 0 6px rgba(229, 9, 20, 0.65));
+}
+.custom-player-icon-btn.btn-cast:active {
+  transform: scale(0.92);
+}
 .custom-player-top-actions .custom-player-icon-btn { width: 38px; height: 38px; }
 .custom-player-top-left > .custom-player-icon-btn { width: 42px; height: 42px; }
 .custom-player-icon-btn svg { width: 20px; height: 20px; }
