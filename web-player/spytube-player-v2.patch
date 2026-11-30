@@ -1,0 +1,704 @@
+diff -ruN src_orig/components/custom-player.js web/SPYTube_Web/src/components/custom-player.js
+--- src_orig/components/custom-player.js	2026-11-30 10:10:36.325446497 +0530
++++ web/SPYTube_Web/src/components/custom-player.js	2026-11-30 10:11:33.107867261 +0530
+@@ -8,7 +8,6 @@
+  * - Content rating advisory badge ("RATED U/A 16+") at playback start
+  * - Screen Lock mode with "Tap / Drag Up to Unlock" floating pill
+  * - Video Resize modes: Fit (contain), Zoom (cover), Fill (stretch)
+- * - Left vertical Brightness slider control
+  * - Liquid Glass floating windows (Video Quality, 2-Column Audio & Subtitles, Playback Speed, Episodes)
+  * - Mobile-first alignment: dead-center playback controls, fixed portal modals on small viewports
+  */
+@@ -92,14 +91,12 @@
+   let seekFeedbackTimer = null;
+   let ratingBadgeTimer = null;
+   let isDraggingScrubber = false;
+-  let isDraggingBrightness = false;
+   let currentSeason = season;
+   let currentEpisode = episode;
+   let episodesList = Array.isArray(episodes) ? episodes : [];
+   let isScreenLocked = false;
+   let showRemainingTime = true;
+   let resizeMode = 'fit'; // 'fit' | 'zoom' | 'fill'
+-  let brightness = 1.0; // 0.25 to 1.35
+   let seekFeedbackDirection = 0; // -1 | 0 | 1
+   let seekFeedbackSeconds = 0;
+   let isBufferingOrExtracting = true;
+@@ -147,9 +144,6 @@
+         <div class="custom-player-spinner"></div>
+       </div>
+ 
+-      <!-- Software Brightness / Dimmer Layer (works on iOS/Android hardware video) -->
+-      <div class="custom-player-dimmer"></div>
+-
+       <!-- Screen Lock: Floating Unlock Pill (matching PlayerActivity.kt) -->
+       <div class="custom-player-unlock-pill" style="display:none">
+         <svg viewBox="0 0 24 24" class="unlock-pill-lock-icon">
+@@ -199,16 +193,6 @@
+           </div>
+         </div>
+ 
+-        <!-- Left Vertical Brightness Slider (matching PlayerActivity.kt) -->
+-        <div class="custom-player-brightness" title="Brightness">
+-          <svg viewBox="0 0 24 24" class="brightness-icon">
+-            <path fill="currentColor" d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"/>
+-          </svg>
+-          <div class="brightness-track">
+-            <div class="brightness-fill" style="height:70%"></div>
+-          </div>
+-        </div>
+-
+         <!-- Center Controls: Pure White Replay10, Play/Pause/Spinner, Forward10 (Dead-Center) -->
+         <div class="custom-player-center">
+           <button class="custom-player-seek-btn btn-rewind" title="Rewind 10 seconds">
+@@ -329,11 +313,6 @@
+   const scrubberBuffered = playerEl.querySelector('.custom-player-scrubber-buffered');
+   const scrubberThumb = playerEl.querySelector('.custom-player-scrubber-thumb');
+ 
+-  // Brightness elements
+-  const dimmerEl = playerEl.querySelector('.custom-player-dimmer');
+-  const brightnessWrap = playerEl.querySelector('.custom-player-brightness');
+-  const brightnessTrack = playerEl.querySelector('.brightness-track');
+-  const brightnessFill = playerEl.querySelector('.brightness-fill');
+ 
+   // Action buttons
+   const resizeBtn = playerEl.querySelector('.btn-resize');
+@@ -507,51 +486,6 @@
+     });
+   }
+ 
+-  // Brightness Control (matching PlayerActivity.kt lines 1713-1741)
+-  function applyBrightnessFromEvent(e) {
+-    if (!brightnessTrack) return;
+-    const rect = brightnessTrack.getBoundingClientRect();
+-    if (!rect.height) return;
+-    const touch = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+-    const clientY = touch ? touch.clientY : e.clientY;
+-    const fraction = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+-    brightness = 0.20 + fraction * 1.15; // 0.20 (dim) to 1.35 (bright); 70% = ~1.00
+-    brightnessFill.style.height = `${Math.round(fraction * 100)}%`;
+-    video.style.filter = `brightness(${brightness.toFixed(2)})`;
+-    if (dimmerEl) {
+-      if (brightness < 0.99) {
+-        dimmerEl.style.backgroundColor = `rgba(0, 0, 0, ${(1 - brightness).toFixed(3)})`;
+-        dimmerEl.style.backdropFilter = 'none';
+-        dimmerEl.style.webkitBackdropFilter = 'none';
+-      } else if (brightness > 1.02) {
+-        dimmerEl.style.backgroundColor = 'transparent';
+-        const bf = `brightness(${brightness.toFixed(2)})`;
+-        dimmerEl.style.backdropFilter = bf;
+-        dimmerEl.style.webkitBackdropFilter = bf;
+-      } else {
+-        dimmerEl.style.backgroundColor = 'transparent';
+-        dimmerEl.style.backdropFilter = 'none';
+-        dimmerEl.style.webkitBackdropFilter = 'none';
+-      }
+-    }
+-    showControls();
+-  }
+-
+-  if (brightnessWrap) {
+-    brightnessWrap.addEventListener('click', (e) => e.stopPropagation());
+-    brightnessWrap.addEventListener('mousedown', (e) => {
+-      e.stopPropagation();
+-      isDraggingBrightness = true;
+-      applyBrightnessFromEvent(e);
+-    });
+-    brightnessWrap.addEventListener('touchstart', (e) => {
+-      e.stopPropagation();
+-      if (e.cancelable) e.preventDefault();
+-      isDraggingBrightness = true;
+-      applyBrightnessFromEvent(e);
+-    }, { passive: false });
+-  }
+-
+   let lastTapTime = 0;
+   let lastTapX = 0;
+   let singleTapTimer = null;
+@@ -567,7 +501,7 @@
+     clearTimeout(hideControlsTimer);
+     if (!video.paused) {
+       hideControlsTimer = setTimeout(() => {
+-        if (!isDraggingScrubber && !isDraggingBrightness && !modalsContainer.classList.contains('active')) {
++        if (!isDraggingScrubber && !modalsContainer.classList.contains('active')) {
+           overlay.classList.add('hidden');
+           playerEl.classList.add('controls-hidden');
+           if (isBufferingOrExtracting) passiveSpinner.style.display = 'flex';
+@@ -661,7 +595,6 @@
+     if (
+       e.target.closest('.custom-player-sheet') ||
+       e.target.closest('.custom-player-scrubber-container') ||
+-      e.target.closest('.custom-player-brightness') ||
+       e.target.closest('.custom-player-unlock-pill') ||
+       e.target.closest('button')
+     ) {
+@@ -811,12 +744,10 @@
+   });
+   window.addEventListener('mousemove', (e) => {
+     if (isDraggingScrubber) seekFromEvent(e);
+-    if (isDraggingBrightness) applyBrightnessFromEvent(e);
+   });
+   window.addEventListener('mouseup', () => {
+-    if (isDraggingScrubber || isDraggingBrightness) {
++    if (isDraggingScrubber) {
+       isDraggingScrubber = false;
+-      isDraggingBrightness = false;
+       showControls();
+     }
+   });
+@@ -828,15 +759,10 @@
+   }, { passive: true });
+   window.addEventListener('touchmove', (e) => {
+     if (isDraggingScrubber) seekFromEvent(e);
+-    if (isDraggingBrightness) {
+-      if (e.cancelable) e.preventDefault();
+-      applyBrightnessFromEvent(e);
+-    }
+   }, { passive: false });
+   window.addEventListener('touchend', () => {
+-    if (isDraggingScrubber || isDraggingBrightness) {
++    if (isDraggingScrubber) {
+       isDraggingScrubber = false;
+-      isDraggingBrightness = false;
+       showControls();
+     }
+   });
+diff -ruN src_orig/styles/components.css web/SPYTube_Web/src/styles/components.css
+--- src_orig/styles/components.css	2026-11-30 10:10:36.325391292 +0530
++++ web/SPYTube_Web/src/styles/components.css	2026-11-30 10:28:49.206408034 +0530
+@@ -1835,70 +1835,6 @@
+   height: 19px;
+ }
+ 
+-/* Software Brightness / Dimmer Layer */
+-.custom-player-dimmer {
+-  position: absolute;
+-  inset: 0;
+-  pointer-events: none;
+-  z-index: 1;
+-  transition: background-color 60ms linear;
+-}
+-
+-/* Left Vertical Brightness Slider — hidden on PC, shown only on phones/touch */
+-.custom-player-brightness {
+-  position: absolute;
+-  left: 16px;
+-  top: 50%;
+-  transform: translateY(-50%);
+-  z-index: 4;
+-  display: none;
+-  flex-direction: column;
+-  align-items: center;
+-  gap: 8px;
+-  width: 34px;
+-  padding: 10px 0;
+-  border-radius: 999px;
+-  background: rgba(30, 30, 34, 0.55);
+-  backdrop-filter: blur(28px) saturate(190%);
+-  -webkit-backdrop-filter: blur(28px) saturate(190%);
+-  border: 1px solid rgba(255, 255, 255, 0.16);
+-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+-  touch-action: none;
+-  user-select: none;
+-  -webkit-user-select: none;
+-  cursor: pointer;
+-}
+-
+-@media (hover: none) and (pointer: coarse), (max-width: 767px) {
+-  .custom-player-brightness {
+-    display: flex;
+-  }
+-}
+-
+-.brightness-icon {
+-  width: 19px;
+-  height: 19px;
+-  color: #FFFFFF;
+-  opacity: 0.9;
+-}
+-
+-.brightness-track {
+-  width: 4px;
+-  height: 105px;
+-  background: rgba(255, 255, 255, 0.30);
+-  border-radius: 2px;
+-  position: relative;
+-  overflow: hidden;
+-  display: flex;
+-  align-items: flex-end;
+-}
+-
+-.brightness-fill {
+-  width: 100%;
+-  background: #FFFFFF;
+-  border-radius: 2px;
+-}
+-
+ /* Center Controls: Mathematically Dead-Center (PlayerActivity.kt lines 1743-1880) */
+ .custom-player-center {
+   position: absolute;
+@@ -2630,21 +2566,6 @@
+     height: 18px;
+   }
+ 
+-  /* Compact brightness slider in portrait inline phone box so it fits cleanly */
+-  .custom-player:not(:fullscreen):not(:-webkit-full-screen) .custom-player-brightness {
+-    left: 10px;
+-    width: 30px;
+-    padding: 7px 0;
+-    gap: 5px;
+-  }
+-  .custom-player:not(:fullscreen):not(:-webkit-full-screen) .brightness-track {
+-    height: 60px;
+-  }
+-  .custom-player:not(:fullscreen):not(:-webkit-full-screen) .brightness-icon {
+-    width: 15px;
+-    height: 15px;
+-  }
+-
+   .custom-player:not(:fullscreen):not(:-webkit-full-screen) .custom-player-rating-badge {
+     top: 40px;
+     left: 12px;
+@@ -2737,3 +2658,59 @@
+ }
+ 
+ 
++
++/* ===== Player UI polish v2 ===== */
++.custom-player-overlay {
++  background: linear-gradient(180deg, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.08) 30%, rgba(0,0,0,0.08) 62%, rgba(0,0,0,0.62) 100%);
++}
++.custom-player-top {
++  padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 28px max(16px, env(safe-area-inset-left));
++  background: none;
++}
++.custom-player-title {
++  font-weight: 700;
++  letter-spacing: 0.01em;
++  text-shadow: 0 1px 8px rgba(0,0,0,0.65);
++}
++.custom-player-status-text { opacity: 0.75; font-size: 0.72rem; }
++.custom-player-top-actions .custom-player-icon-btn { width: 38px; height: 38px; }
++.custom-player-top-left > .custom-player-icon-btn { width: 42px; height: 42px; }
++.custom-player-icon-btn svg { width: 20px; height: 20px; }
++.custom-player-play-slot { width: 84px; height: 84px; }
++.custom-player-play-btn {
++  width: 80px; height: 80px;
++  background: rgba(255,255,255,0.16);
++  border: 1px solid rgba(255,255,255,0.28);
++  transition: transform 140ms cubic-bezier(0.16,1,0.3,1), background-color 150ms ease;
++}
++.custom-player-play-btn:hover { background: rgba(255,255,255,0.26); transform: scale(1.04); }
++.custom-player-play-btn svg { width: 38px; height: 38px; }
++.custom-player-seek-btn { width: 56px; height: 56px; background: rgba(255,255,255,0.08); }
++.custom-player-seek-btn:hover { background: rgba(255,255,255,0.18); }
++.custom-player-bottom {
++  background: none;
++  gap: 6px;
++  padding: 24px max(20px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
++}
++.custom-player-scrubber-container { height: 30px; }
++.custom-player-scrubber-track { height: 4px; background: rgba(255,255,255,0.28); }
++.custom-player-scrubber-container:hover .custom-player-scrubber-track,
++.custom-player-scrubber-container:active .custom-player-scrubber-track { height: 6px; }
++.custom-player-scrubber-thumb { width: 14px; height: 14px; background: #fff; box-shadow: 0 0 0 3px rgba(229,9,20,0.9), 0 2px 8px rgba(0,0,0,0.5); }
++.custom-player-time { font-size: 0.78rem; letter-spacing: 0.02em; }
++.custom-player-actions-scroll {
++  justify-content: flex-start;
++  scroll-snap-type: x proximity;
++  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
++  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
++}
++.custom-player-actions-bar { margin: 0 auto; background: rgba(20,20,24,0.55); }
++.custom-player-action-item { padding: 8px 13px; scroll-snap-align: start; }
++.custom-player-action-item:hover { background: rgba(255,255,255,0.16); }
++@media (min-width: 700px) {
++  .custom-player-actions-scroll { -webkit-mask-image: none; mask-image: none; justify-content: center; }
++  .custom-player-title { font-size: 1.1rem; }
++}
++@media (max-width: 420px) {
++  .custom-player-action-item { padding: 8px 11px; gap: 5px; font-size: 0.76rem; }
++}
+diff -ruN src_orig/utils/mkv-mse-player.js web/SPYTube_Web/src/utils/mkv-mse-player.js
+--- src_orig/utils/mkv-mse-player.js	2026-11-30 10:10:36.325236737 +0530
++++ web/SPYTube_Web/src/utils/mkv-mse-player.js	2026-11-30 10:11:22.924178252 +0530
+@@ -61,6 +61,29 @@
+   24000, 22050, 16000, 12000, 11025, 8000, 7350,
+ ];
+ 
++// True for PQ (HDR10 / HDR10+ / Dolby Vision profile 8 base layer) or HLG video.
++function isHdrColorSpace(cs) {
++  if (!cs) return false;
++  return cs.transfer === 'pq' || cs.transfer === 'smpte2084' || cs.transfer === 'hlg' || cs.transfer === 'arib-std-b67';
++}
++
++// Can this screen actually show HDR? Users can override with localStorage 'spytube.hdr'
++// set to 'native' (never tone-map) or 'tonemap' (always tone-map HDR video).
++function displaySupportsHdr() {
++  try {
++    const pref = localStorage.getItem('spytube.hdr');
++    if (pref === 'native') return true;
++    if (pref === 'tonemap') return false;
++  } catch (_) {}
++  try {
++    if (typeof matchMedia === 'function') {
++      const q = matchMedia('(dynamic-range: high)');
++      if (q.media !== 'not all' && q.media !== 'bad query') return q.matches === true;
++    }
++  } catch (_) {}
++  return false;
++}
++
+ export function toCorsStreamUrl(rawUrl) {
+   if (!rawUrl) return rawUrl;
+   if (rawUrl.startsWith('/api/stream-proxy')) {
+@@ -212,7 +235,14 @@
+     } catch (_) {}
+   }
+ 
+-  let useSwVideo = Boolean(vCodec === 'hevc' && (swOnlyHevcProfiles.has(vCodecParam) || !hasNativeMse || hevcMcUnsupported));
++  // HDR / wide-gamut HEVC on a screen that cannot show HDR: the browser's own decoder path
++  // hands raw PQ/HLG BT.2020 pixels to an SDR display, which looks washed out and wrong.
++  // In that case decode ourselves and tone-map to SDR (same renderer used for unsupported HEVC).
++  const hdrContent = isHdrColorSpace(vDecoderConfig && vDecoderConfig.colorSpace);
++  const forceTonemap = Boolean(vCodec === 'hevc' && hdrContent && !displaySupportsHdr());
++  if (forceTonemap && onStatus) onStatus('HDR video on a standard screen: converting colours...');
++
++  let useSwVideo = Boolean(vCodec === 'hevc' && (forceTonemap || swOnlyHevcProfiles.has(vCodecParam) || !hasNativeMse || hevcMcUnsupported));
+   let swRenderer = null;
+   let swFirstFrameReady = false;
+   let swSwitching = false;
+diff -ruN src_orig/utils/mkv-sw-video.js web/SPYTube_Web/src/utils/mkv-sw-video.js
+--- src_orig/utils/mkv-sw-video.js	2026-11-30 10:10:36.325278727 +0530
++++ web/SPYTube_Web/src/utils/mkv-sw-video.js	2026-11-30 10:11:03.652794425 +0530
+@@ -33,7 +33,8 @@
+ uniform sampler2D uTexU;
+ uniform sampler2D uTexV;
+ uniform int uIs10Bit;
+-uniform int uIsHdrPq;
++uniform int uMode;      // 0 = SDR BT.709, 1 = HDR10 (PQ), 2 = HLG, 3 = SDR BT.2020
++uniform int uFullRange;
+ uniform vec2 uScaleY;
+ uniform vec2 uScaleUV;
+ 
+@@ -45,14 +46,52 @@
+   return texture(tex, uv).r;
+ }
+ 
+-vec3 pqToLinear(vec3 N) {
+-  const float m1 = 2610.0 / 16384.0;
+-  const float m2 = 2523.0 / 4096.0 * 128.0;
+-  const float c1 = 3424.0 / 4096.0;
+-  const float c2 = 2413.0 / 4096.0 * 32.0;
+-  const float c3 = 2392.0 / 4096.0 * 32.0;
+-  vec3 Np = pow(max(N, vec3(0.0)), vec3(1.0 / m2));
+-  return pow(max(Np - c1, vec3(0.0)) / max(c2 - c3 * Np, vec3(1e-6)), vec3(1.0 / m1));
++const float M1 = 2610.0 / 16384.0;
++const float M2 = 2523.0 / 4096.0 * 128.0;
++const float C1 = 3424.0 / 4096.0;
++const float C2 = 2413.0 / 4096.0 * 32.0;
++const float C3 = 2392.0 / 4096.0 * 32.0;
++
++// PQ signal (0..1) -> absolute nits
++vec3 pqToNits(vec3 N) {
++  vec3 Np = pow(max(N, vec3(0.0)), vec3(1.0 / M2));
++  return 10000.0 * pow(max(Np - C1, vec3(0.0)) / max(C2 - C3 * Np, vec3(1e-6)), vec3(1.0 / M1));
++}
++// absolute nits -> PQ signal (0..1)
++vec3 nitsToPq(vec3 L) {
++  vec3 Lp = pow(max(L, vec3(0.0)) / 10000.0, vec3(M1));
++  return pow((C1 + C2 * Lp) / (1.0 + C3 * Lp), vec3(M2));
++}
++// HLG signal -> display nits (1000 nit reference display, system gamma 1.2)
++vec3 hlgToNits(vec3 e) {
++  const float a = 0.17883277;
++  const float b = 0.28466892;
++  const float c = 0.55991073;
++  vec3 lo = e * e / 3.0;
++  vec3 hi = (exp((e - c) / a) + b) / 12.0;
++  vec3 scene = vec3(e.r <= 0.5 ? lo.r : hi.r, e.g <= 0.5 ? lo.g : hi.g, e.b <= 0.5 ? lo.b : hi.b);
++  float ys = dot(scene, vec3(0.2627, 0.6780, 0.0593));
++  return 1000.0 * pow(max(ys, 1e-6), 0.2) * scene;
++}
++// ITU-R BT.2390 EETF: HDR (1000 nit master) -> SDR (203 nit reference white = 1.0)
++float eetf(float e) {
++  const float srcMax = 0.75182709;   // PQ(1000 nits)
++  const float tgtMax = 0.58068888;   // PQ(203 nits)
++  float e1 = clamp(e / srcMax, 0.0, 1.0);
++  float maxLum = tgtMax / srcMax;
++  float ks = 1.5 * maxLum - 0.5;
++  float e2 = e1;
++  if (e1 >= ks) {
++    float t = (e1 - ks) / (1.0 - ks);
++    float t2 = t * t;
++    float t3 = t2 * t;
++    e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * maxLum;
++  }
++  return e2 * srcMax;
++}
++vec3 srgbOetf(vec3 c) {
++  c = clamp(c, 0.0, 1.0);
++  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+ }
+ 
+ void main() {
+@@ -60,67 +99,144 @@
+   float uRaw = samplePlane(uTexU, vUv * uScaleUV);
+   float vRaw = samplePlane(uTexV, vUv * uScaleUV);
+ 
+-  float y = clamp((yRaw - 0.0627451) * 1.1643835, 0.0, 1.0);
+-  float u = uRaw - 0.5;
+-  float v = vRaw - 0.5;
++  float y;
++  float u;
++  float v;
++  if (uFullRange == 1) {
++    y = yRaw;
++    u = uRaw - 0.5;
++    v = vRaw - 0.5;
++  } else {
++    y = clamp((yRaw - 0.0627451) * 1.1643835, 0.0, 1.0);
++    u = (uRaw - 0.5019608) * 1.1383929;
++    v = (vRaw - 0.5019608) * 1.1383929;
++  }
+ 
+   vec3 rgb;
+-  if (uIsHdrPq == 1) {
+-    // BT.2020 NCL YUV -> RGB
+-    rgb = vec3(
+-      y + 1.47460 * v,
+-      y - 0.16455 * u - 0.57135 * v,
+-      y + 1.88140 * u
+-    );
+-    vec3 lin2020 = pqToLinear(clamp(rgb, 0.0, 1.0)) * 28.0;
+-    // BT.2020 -> BT.709 primaries
+-    vec3 lin709 = vec3(
+-       1.6605 * lin2020.r - 0.5876 * lin2020.g - 0.0728 * lin2020.b,
+-      -0.1246 * lin2020.r + 1.1329 * lin2020.g - 0.0083 * lin2020.b,
+-      -0.0182 * lin2020.r - 0.1006 * lin2020.g + 1.1187 * lin2020.b
+-    );
+-    lin709 = max(lin709, vec3(0.0));
+-    // Smooth filmic tone map to SDR
+-    vec3 mapped = (lin709 * (2.51 * lin709 + 0.03)) / (lin709 * (2.43 * lin709 + 0.59) + 0.14);
+-    rgb = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
+-  } else {
+-    // BT.709 YUV -> RGB
++  if (uMode == 0) {
++    // BT.709 YUV -> RGB (gamma-coded, shown as is)
+     rgb = vec3(
+       y + 1.5748 * v,
+       y - 0.1873 * u - 0.4681 * v,
+       y + 1.8556 * u
+     );
++    outColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
++    return;
+   }
+-  outColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
++
++  // BT.2020 NCL YUV -> RGB (non-linear signal)
++  rgb = clamp(vec3(
++    y + 1.47460 * v,
++    y - 0.16455 * u - 0.57135 * v,
++    y + 1.88140 * u
++  ), 0.0, 1.0);
++
++  vec3 lin2020;
++  if (uMode == 1 || uMode == 2) {
++    vec3 nits = (uMode == 1) ? pqToNits(rgb) : hlgToNits(rgb);
++    // Tone map each channel in the PQ domain (BT.2390), then back to linear light.
++    vec3 e = nitsToPq(nits);
++    vec3 mapped = vec3(eetf(e.r), eetf(e.g), eetf(e.b));
++    lin2020 = pqToNits(mapped) / 203.0;
++  } else {
++    // SDR content in BT.2020 primaries: undo BT.1886-like gamma 2.4, keep relative level
++    lin2020 = pow(rgb, vec3(2.4));
++  }
++  // BT.2020 -> BT.709 primaries
++  vec3 lin709 = vec3(
++     1.6605 * lin2020.r - 0.5876 * lin2020.g - 0.0728 * lin2020.b,
++    -0.1246 * lin2020.r + 1.1329 * lin2020.g - 0.0083 * lin2020.b,
++    -0.0182 * lin2020.r - 0.1006 * lin2020.g + 1.1187 * lin2020.b
++  );
++  lin709 = clamp(lin709, 0.0, 1.0);
++  outColor = vec4(srgbOetf(lin709), 1.0);
+ }`;
+ 
+ const IS_LITTLE_ENDIAN = (new Uint8Array(new Uint32Array([1]).buffer))[0] === 1;
+ 
+-function pqLinear(n) {
++const HDR_MODE_SDR = 0;
++const HDR_MODE_PQ = 1;
++const HDR_MODE_HLG = 2;
++const HDR_MODE_BT2020_SDR = 3;
++
++/**
++ * Decide how a track's colours must be rendered from its colour-space tags.
++ * Returns one of the HDR_MODE_* constants.
++ */
++export function detectHdrMode(colorSpace) {
++  if (!colorSpace) return HDR_MODE_SDR;
++  const t = colorSpace.transfer;
++  if (t === 'pq' || t === 'smpte2084') return HDR_MODE_PQ;
++  if (t === 'hlg' || t === 'arib-std-b67') return HDR_MODE_HLG;
++  if (colorSpace.primaries === 'bt2020' || colorSpace.matrix === 'bt2020-ncl') return HDR_MODE_BT2020_SDR;
++  return HDR_MODE_SDR;
++}
++
++function pqNits(n) {
+   const m1 = 2610.0 / 16384.0;
+   const m2 = (2523.0 / 4096.0) * 128.0;
+   const c1 = 3424.0 / 4096.0;
+   const c2 = (2413.0 / 4096.0) * 32.0;
+   const c3 = (2392.0 / 4096.0) * 32.0;
+   const np = Math.pow(Math.max(n, 0), 1 / m2);
+-  return Math.pow(Math.max(np - c1, 0) / Math.max(c2 - c3 * np, 1e-6), 1 / m1);
++  return 10000 * Math.pow(Math.max(np - c1, 0) / Math.max(c2 - c3 * np, 1e-6), 1 / m1);
++}
++
++function pqEncode(nits) {
++  const m1 = 2610.0 / 16384.0;
++  const m2 = (2523.0 / 4096.0) * 128.0;
++  const c1 = 3424.0 / 4096.0;
++  const c2 = (2413.0 / 4096.0) * 32.0;
++  const c3 = (2392.0 / 4096.0) * 32.0;
++  const lp = Math.pow(Math.max(nits, 0) / 10000, m1);
++  return Math.pow((c1 + c2 * lp) / (1 + c3 * lp), m2);
++}
++
++function bt2390Eetf(e) {
++  const srcMax = 0.75182709;
++  const tgtMax = 0.58068888;
++  const e1 = Math.min(1, Math.max(0, e / srcMax));
++  const maxLum = tgtMax / srcMax;
++  const ks = 1.5 * maxLum - 0.5;
++  let e2 = e1;
++  if (e1 >= ks) {
++    const t = (e1 - ks) / (1 - ks);
++    const t2 = t * t;
++    const t3 = t2 * t;
++    e2 = (2 * t3 - 3 * t2 + 1) * ks + (t3 - 2 * t2 + t) * (1 - ks) + (-2 * t3 + 3 * t2) * maxLum;
++  }
++  return e2 * srcMax;
+ }
+ 
+-function buildLuma298Lut(is10Bit, isHdrPq) {
++function srgbOetf(c) {
++  const x = Math.min(1, Math.max(0, c));
++  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
++}
++
++// Luma-only lookup used by the slow 2D-canvas fallback (no WebGL2).
++function buildLuma298Lut(is10Bit, hdrMode, fullRange) {
+   const size = is10Bit ? 1024 : 256;
+   const lut = new Int32Array(size);
+   for (let i = 0; i < size; i++) {
+     let y8;
+     if (!is10Bit) {
+       y8 = i;
+-    } else if (!isHdrPq) {
++    } else if (hdrMode === HDR_MODE_SDR || hdrMode === HDR_MODE_BT2020_SDR) {
+       y8 = i >> 2;
+     } else {
+-      const yNorm = Math.min(1, Math.max(0, (i / 1023 - 0.0627451) * 1.1643835));
+-      const lin = Math.max(0, pqLinear(yNorm) * 28.0);
+-      const mapped = (lin * (2.51 * lin + 0.03)) / (lin * (2.43 * lin + 0.59) + 0.14);
+-      const sdr = Math.pow(Math.min(1, Math.max(0, mapped)), 1 / 2.2) * 255;
+-      // Preserve limited-range studio swing mapping expected by +298 step below
++      const yNorm = fullRange
++        ? Math.min(1, Math.max(0, i / 1023))
++        : Math.min(1, Math.max(0, (i / 1023 - 0.0627451) * 1.1643835));
++      let nits;
++      if (hdrMode === HDR_MODE_HLG) {
++        const a = 0.17883277, b = 0.28466892, c = 0.55991073;
++        const scene = yNorm <= 0.5 ? (yNorm * yNorm) / 3 : (Math.exp((yNorm - c) / a) + b) / 12;
++        nits = 1000 * Math.pow(Math.max(scene, 1e-6), 1.2);
++      } else {
++        nits = pqNits(yNorm);
++      }
++      const mapped = pqNits(bt2390Eetf(pqEncode(nits))) / 203;
++      const sdr = srgbOetf(mapped) * 255;
+       y8 = Math.min(235, Math.max(16, Math.round(16 + (sdr * 219) / 255)));
+     }
+     const clamped = y8 <= 16 ? 0 : (y8 >= 235 ? 219 : y8 - 16);
+@@ -129,7 +245,7 @@
+   return lut;
+ }
+ 
+-function create2dYuvRenderer(initialCanvas, isHdrPq, video) {
++function create2dYuvRenderer(initialCanvas, hdrMode, video) {
+   let canvas = initialCanvas;
+   let ctx = canvas.getContext('2d', { alpha: false });
+   if (!ctx) {
+@@ -171,8 +287,8 @@
+ 
+       const is10Bit = frame.format === 62 || (layout[0].stride >= w * 2 && frame.format !== 0 && frame.format !== 12);
+       const yLut = is10Bit
+-        ? (yLut10 || (yLut10 = buildLuma298Lut(true, isHdrPq)))
+-        : (yLut8 || (yLut8 = buildLuma298Lut(false, false)));
++        ? (yLut10 || (yLut10 = buildLuma298Lut(true, hdrMode, false)))
++        : (yLut8 || (yLut8 = buildLuma298Lut(false, HDR_MODE_SDR, false)));
+ 
+       const yOff = layout[0].offset;
+       const uOff = layout[1].offset;
+@@ -284,7 +400,7 @@
+   };
+ }
+ 
+-function createWebGlYuvRenderer(video, isHdrPq) {
++function createWebGlYuvRenderer(video, hdrMode, fullRange) {
+   const canvas = document.createElement('canvas');
+   canvas.className = 'custom-player-sw-canvas';
+   canvas.style.filter = video.style.filter || '';
+@@ -315,7 +431,7 @@
+   });
+ 
+   if (!gl) {
+-    const r2d = create2dYuvRenderer(canvas, isHdrPq, video);
++    const r2d = create2dYuvRenderer(canvas, hdrMode, video);
+     return {
+       canvas: r2d ? r2d.canvas : canvas,
+       render(frame) { if (r2d) r2d.render(frame); },
+@@ -329,7 +445,7 @@
+ 
+   const onContextLost = (e) => {
+     e.preventDefault();
+-    if (!fallback2d) fallback2d = create2dYuvRenderer(canvas, isHdrPq, video);
++    if (!fallback2d) fallback2d = create2dYuvRenderer(canvas, hdrMode, video);
+   };
+   canvas.addEventListener('webglcontextlost', onContextLost);
+ 
+@@ -369,10 +485,12 @@
+   const texV = createTex(2, 'uTexV');
+ 
+   const uIs10Bit = gl.getUniformLocation(prog, 'uIs10Bit');
+-  const uIsHdrPq = gl.getUniformLocation(prog, 'uIsHdrPq');
++  const uMode = gl.getUniformLocation(prog, 'uMode');
++  const uFullRange = gl.getUniformLocation(prog, 'uFullRange');
+   const uScaleY = gl.getUniformLocation(prog, 'uScaleY');
+   const uScaleUV = gl.getUniformLocation(prog, 'uScaleUV');
+-  gl.uniform1i(uIsHdrPq, isHdrPq ? 1 : 0);
++  gl.uniform1i(uMode, hdrMode);
++  gl.uniform1i(uFullRange, fullRange ? 1 : 0);
+ 
+   let curW = 0;
+   let curH = 0;
+@@ -381,7 +499,7 @@
+     canvas,
+     render(frame) {
+       if (fallback2d || gl.isContextLost()) {
+-        if (!fallback2d) fallback2d = create2dYuvRenderer(canvas, isHdrPq, video);
++        if (!fallback2d) fallback2d = create2dYuvRenderer(canvas, hdrMode, video);
+         if (fallback2d) fallback2d.render(frame);
+         return;
+       }
+@@ -467,8 +585,8 @@
+   });
+ 
+   const cs = vDecoderConfig?.colorSpace;
+-  const isHdrPq = Boolean(cs && (cs.transfer === 'pq' || cs.transfer === 'smpte2084' || cs.primaries === 'bt2020'));
+-  const renderer = createWebGlYuvRenderer(video, isHdrPq);
++  const hdrMode = detectHdrMode(cs);
++  const renderer = createWebGlYuvRenderer(video, hdrMode, Boolean(cs && cs.fullRange));
+   const prevOpacity = video.style.opacity;
+   video.style.opacity = '0';
+ 
