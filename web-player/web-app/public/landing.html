@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SPYTube — Stream Movies, Series & Anime</title>
+  <meta name="description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+  <meta name="keywords" content="SPYTube, free movies, stream series, anime, live tv, no ads, watch movies online, spytube.in">
+  
+  <link rel="canonical" href="https://spytube.in/">
+  
+  <!-- Open Graph -->
+  <meta property="og:title" content="SPYTube — Stream Movies, Series & Anime">
+  <meta property="og:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+  <meta property="og:url" content="https://spytube.in/">
+  <meta property="og:type" content="website">
+  
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image" content="https://spytube.in/spytube-og.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="720">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:alt" content="SPYTube: stream movies, series and anime">
+  <meta property="og:site_name" content="SPYTube">
+  <meta name="twitter:image" content="https://spytube.in/spytube-og.jpg">
+  <meta name="twitter:image:alt" content="SPYTube: stream movies, series and anime">
+  <meta name="twitter:title" content="SPYTube — Stream Movies, Series & Anime">
+  <meta name="twitter:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+
+  <!-- JSON-LD -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SPYTube",
+    "operatingSystem": "Android, Web, Windows, macOS, iOS",
+    "applicationCategory": "EntertainmentApplication",
+    "description": "Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "url": "https://spytube.in/"
+  }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    if (/android/i.test(navigator.userAgent || '')) {
+      document.documentElement.classList.add('is-android');
+    }
+  </script>
+  <style>
+    html.is-android #openWebAppBtn {
+      display: none !important;
+    }
+    :root {
+      --bg: #07070A;
+      --surface: #111116;
+      --surface-2: #1a1a21;
+      --border: rgba(255,255,255,0.06);
+      --border-hover: rgba(255,255,255,0.12);
+      --text: #f5f5f7;
+      --text-sub: rgba(255,255,255,0.55);
+      --text-dim: rgba(255,255,255,0.3);
+      --red: #E53935;
+      --red-glow: rgba(229,57,53,0.25);
+      --blue: #2997ff;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: rgba(0,0,0,0) !important; }
+    html {
+      scroll-behavior: smooth;
+      -ms-overflow-style: none; /* IE and Edge */
+      scrollbar-width: none; /* Firefox */
+    }
+    ::-webkit-scrollbar {
+      display: none; /* Chrome, Safari and Opera */
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    /* ── Nav (Glass Pill — matches PWA) ── */
+    .lp-nav {
+      position: fixed; top: 16px; left: 0; right: 0; z-index: 100;
+      display: flex; justify-content: center;
+      pointer-events: none;
+    }
+
+    .lp-nav-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 6px;
+      height: 52px;
+      border-radius: 26px;
+      background: rgba(30, 30, 34, 0.4);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+      pointer-events: auto;
+    }
+
+    .lp-pill-item {
+      display: flex; align-items: center; justify-content: center;
+      gap: 6px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 20px;
+      color: rgba(255,255,255,0.65);
+      text-decoration: none;
+      font-size: 0.8rem;
+      font-weight: 500;
+      transition: all 0.25s;
+      white-space: nowrap;
+    }
+    .lp-pill-item:hover { color: #fff; background: rgba(255,255,255,0.08); }
+    .lp-pill-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+    /* Prevent mobile tap flicker */
+    a, button { -webkit-tap-highlight-color: transparent; outline: none; }
+
+    .lp-pill-logo {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: var(--text);
+      padding: 0 14px;
+    }
+    .lp-pill-logo .accent { color: var(--red); }
+
+    .lp-pill-cta {
+      background: var(--red) !important;
+      color: white !important;
+      font-weight: 600;
+      box-shadow: 0 0 16px var(--red-glow);
+    }
+    .lp-pill-cta:hover { filter: brightness(1.15); }
+
+    /* ── Hero ── */
+    .lp-hero {
+      min-height: 100dvh;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      text-align: center;
+      padding: 80px 20px 60px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .lp-hero::before {
+      content: '';
+      position: absolute; top: -40%; left: 50%; transform: translateX(-50%);
+      width: 600px; height: 600px;
+      background: radial-gradient(circle, var(--red-glow) 0%, transparent 70%);
+      filter: blur(80px);
+      pointer-events: none;
+      opacity: 0.6;
+    }
+
+    .lp-hero-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 980px;
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--text-sub);
+      margin-bottom: 28px;
+      position: relative;
+    }
+    .lp-hero-badge .dot {
+      width: 6px; height: 6px;
+      background: #4caf50;
+      border-radius: 50%;
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    .lp-hero h1 {
+      font-size: clamp(2.2rem, 7vw, 4.5rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      margin-bottom: 16px;
+      position: relative;
+    }
+    .lp-hero h1 .glow {
+      background: linear-gradient(135deg, var(--red), #ff6f61);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .lp-hero-sub {
+      font-size: clamp(0.9rem, 2.5vw, 1.1rem);
+      color: var(--text-sub);
+      max-width: 440px;
+      line-height: 1.6;
+      margin-bottom: 36px;
+    }
+
+    .lp-hero-btns {
+      display: flex; gap: 12px;
+      flex-wrap: wrap; justify-content: center;
+      margin-bottom: 48px;
+    }
+
+    .lp-btn-primary {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 14px 28px;
+      background: var(--red);
+      color: white;
+      border-radius: 14px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: all 0.25s;
+      box-shadow: 0 4px 24px var(--red-glow);
+    }
+    .lp-btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 32px var(--red-glow); }
+    .lp-btn-primary svg { width: 18px; height: 18px; }
+
+    .lp-btn-glass {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 14px 24px;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 14px;
+      font-size: 0.9rem;
+      font-weight: 500;
+      text-decoration: none;
+      transition: all 0.25s;
+      backdrop-filter: blur(12px);
+    }
+    .lp-btn-glass:hover { background: rgba(255,255,255,0.1); border-color: var(--border-hover); }
+    .lp-btn-glass svg { width: 18px; height: 18px; }
+
+    /* Stats */
+    .lp-stats {
+      display: flex; gap: 40px;
+      position: relative;
+    }
+    .lp-stat { text-align: center; }
+    .lp-stat-val {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .lp-stat-label {
+      font-size: 0.7rem;
+      color: var(--text-dim);
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-top: 2px;
+    }
+
+    /* ── Features ── */
+    .lp-features {
+      padding: 80px 20px;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .lp-section-title {
+      text-align: center;
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--red);
+      margin-bottom: 8px;
+    }
+
+    .lp-section-heading {
+      text-align: center;
+      font-size: clamp(1.5rem, 4vw, 2rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 48px;
+    }
+
+    .lp-feat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+    }
+
+    .lp-feat-card {
+      padding: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      transition: all 0.3s;
+    }
+    .lp-feat-card:hover {
+      border-color: var(--border-hover);
+      transform: translateY(-2px);
+    }
+
+    .lp-feat-icon {
+      width: 36px; height: 36px;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(229,57,53,0.1);
+      border-radius: 10px;
+      margin-bottom: 14px;
+      color: var(--red);
+    }
+    .lp-feat-icon svg { width: 18px; height: 18px; }
+
+    .lp-feat-card h3 {
+      font-size: 0.9rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .lp-feat-card p {
+      font-size: 0.78rem;
+      color: var(--text-sub);
+      line-height: 1.5;
+    }
+
+    /* ── Connect ── */
+    .lp-connect {
+      padding: 60px 20px;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .lp-connect-row {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .lp-connect-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 12px 22px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 980px;
+      color: var(--text);
+      font-size: 0.82rem;
+      font-weight: 500;
+      text-decoration: none;
+      transition: all 0.25s;
+    }
+    .lp-connect-pill:hover { border-color: var(--border-hover); background: var(--surface-2); }
+    .lp-connect-pill svg { width: 18px; height: 18px; }
+
+    /* ── Footer ── */
+    .lp-footer {
+      text-align: center;
+      padding: 40px 20px 32px;
+      border-top: 1px solid var(--border);
+    }
+
+    .lp-footer-disclaimer {
+      max-width: 560px;
+      margin: 0 auto 16px;
+      font-size: 0.68rem;
+      color: var(--text-dim);
+      line-height: 1.6;
+    }
+
+    .lp-footer-copy {
+      font-size: 0.7rem;
+      color: var(--text-dim);
+    }
+    .lp-footer-copy a {
+      color: var(--text-sub);
+      text-decoration: none;
+    }
+    .lp-footer-copy a:hover { color: var(--text); }
+
+    /* ── Animations ── */
+    .lp-reveal {
+      opacity: 0;
+      transform: translateY(24px);
+      transition: all 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .lp-reveal.visible { opacity: 1; transform: none; }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(20px); }
+      to { opacity: 1; transform: none; }
+    }
+    .lp-hero > * {
+      animation: fadeUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .lp-hero > *:nth-child(1) { animation-delay: 0.1s; }
+    .lp-hero > *:nth-child(2) { animation-delay: 0.15s; }
+    .lp-hero > *:nth-child(3) { animation-delay: 0.2s; }
+    .lp-hero > *:nth-child(4) { animation-delay: 0.3s; }
+    .lp-hero > *:nth-child(5) { animation-delay: 0.4s; }
+    .lp-hero > *:nth-child(6) { animation-delay: 0.5s; }
+
+    /* Mobile */
+    @media (max-width: 640px) {
+      .lp-hero-btns { flex-direction: column; align-items: center; }
+      .lp-btn-primary, .lp-btn-glass { width: 100%; max-width: 280px; justify-content: center; }
+      .lp-stats { gap: 28px; }
+      a.lp-pill-item span { display: none; }
+      .lp-pill-item { padding: 0 12px; }
+      .lp-pill-logo { padding: 0 10px; }
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- Nav (Glass Pill) -->
+  <nav class="lp-nav">
+    <div class="lp-nav-pill">
+      <span class="lp-pill-item lp-pill-logo">SPY<span class="accent">Tube</span></span>
+      <a href="https://gitlab.com/spyboi/spytube" target="_blank" class="lp-pill-item">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M23.6 9.58l-1.46-4.5a.99.99 0 0 0-.38-.48.97.97 0 0 0-.61-.17.98.98 0 0 0-.6.23.95.95 0 0 0-.32.48L18.4 10.7H5.6L3.77 5.14a.95.95 0 0 0-.32-.48.98.98 0 0 0-.6-.23.97.97 0 0 0-.61.17.99.99 0 0 0-.38.48L.4 9.58a.96.96 0 0 0 .34 1.07l11.26 8.18 11.26-8.18a.96.96 0 0 0 .34-1.07z"/></svg>
+        <span>GitLab</span>
+      </a>
+      <a href="#" id="pillCta" class="lp-pill-item lp-pill-cta">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span id="pillCtaText">Download</span>
+      </a>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <section class="lp-hero">
+    <div class="lp-hero-badge">
+      <span class="dot"></span>
+      <span id="heroBadgeText">Android &amp; Web</span>
+    </div>
+
+    <h1>Stream anything.<br><span class="glow">Anywhere.</span></h1>
+
+    <p class="lp-hero-sub">Movies, series, anime, and live TV. No sign-up. No ads. No subscriptions.</p>
+
+    <div class="lp-hero-btns">
+      <a href="#" class="lp-btn-primary" id="downloadBtn">
+        <svg id="dlBtnIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+        <span id="dlBtnText">Get SPYTube</span>
+      </a>
+      <a href="#" id="openWebAppBtn" onclick="window.parent.startPWA(); return false;" class="lp-btn-glass">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <polygon points="10 8 16 12 10 16 10 8"/>
+        </svg>
+        Open Web App
+      </a>
+    </div>
+
+    <div class="lp-stats">
+      <div class="lp-stat">
+        <div class="lp-stat-val" id="downloadCount">—</div>
+        <div class="lp-stat-label">Downloads</div>
+      </div>
+      <div class="lp-stat">
+        <div class="lp-stat-val" id="visitorCount">—</div>
+        <div class="lp-stat-label">Visitors</div>
+      </div>
+      <div class="lp-stat">
+        <div class="lp-stat-val" id="latestVersion">—</div>
+        <div class="lp-stat-label">Latest</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="lp-features">
+    <div class="lp-section-title">Features</div>
+    <h2 class="lp-section-heading lp-reveal">Built for cinema.</h2>
+    <div class="lp-feat-grid lp-reveal">
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        </div>
+        <h3>Glass UI</h3>
+        <p>Frosted glass interface with real-time blur and depth effects.</p>
+      </div>
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        </div>
+        <h3>Gesture Player</h3>
+        <p>Swipe for volume, brightness. Long press for 2x speed.</p>
+      </div>
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        </div>
+        <h3>Auto Resume</h3>
+        <p>Picks up exactly where you left off, every time.</p>
+      </div>
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </div>
+        <h3>Offline</h3>
+        <p>Download and watch without internet.</p>
+      </div>
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        </div>
+        <h3>Multi-Server</h3>
+        <p>Automatic server failover. Always streams.</p>
+      </div>
+      <div class="lp-feat-card">
+        <div class="lp-feat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+        </div>
+        <h3>Live TV</h3>
+        <p>News, sports, entertainment — live channels.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Connect -->
+  <section class="lp-connect">
+    <div class="lp-section-title">Community</div>
+    <h2 class="lp-section-heading lp-reveal">Stay connected.</h2>
+    <div class="lp-connect-row lp-reveal">
+      <a href="https://t.me/spytube" target="_blank" class="lp-connect-pill">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+        Telegram
+      </a>
+      <a href="https://instagram.com/mr_spyboy" target="_blank" class="lp-connect-pill">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/></svg>
+        Instagram
+      </a>
+      <a href="https://gitlab.com/spyboi/spytube" target="_blank" class="lp-connect-pill">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M23.6 9.58l-1.46-4.5a.99.99 0 0 0-.38-.48.97.97 0 0 0-.61-.17.98.98 0 0 0-.6.23.95.95 0 0 0-.32.48L18.4 10.7H5.6L3.77 5.14a.95.95 0 0 0-.32-.48.98.98 0 0 0-.6-.23.97.97 0 0 0-.61.17.99.99 0 0 0-.38.48L.4 9.58a.96.96 0 0 0 .34 1.07l11.26 8.18 11.26-8.18a.96.96 0 0 0 .34-1.07z"/></svg>
+        GitLab
+      </a>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="lp-footer">
+    <p class="lp-footer-disclaimer">SPYTube does not host or distribute media. All streams are from publicly available third-party sources. Content rights belong to their respective owners.</p>
+    <p class="lp-footer-copy">© 2025 SPYTube · Built by <a href="https://gitlab.com/spyboi" target="_blank">SPYBOY</a></p>
+  </footer>
+
+  <!-- Install Tutorial Modal -->
+  <div id="installModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.85); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); display:none; align-items:center; justify-content:center; padding:20px;">
+    <div style="background:#111116; border:1px solid rgba(255,255,255,0.1); border-radius:20px; padding:32px 28px; max-width:380px; width:100%; text-align:center; position:relative;">
+      <button onclick="document.getElementById('installModal').style.display='none'" style="position:absolute; top:12px; right:16px; background:none; border:none; color:rgba(255,255,255,0.5); font-size:1.5rem; cursor:pointer; line-height:1;">&times;</button>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <script>
+    // ── Platform Detection ──
+    const ua = navigator.userAgent || '';
+    const isAndroid = /android/i.test(ua);
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isMac = /Macintosh|MacIntel/.test(ua) && navigator.maxTouchPoints <= 1;
+    const isWindows = /Win/.test(ua);
+    const isChrome = /Chrome/.test(ua) && !/Edg/.test(ua);
+    const isEdge = /Edg/.test(ua);
+
+    function getPlatform() {
+      if (isAndroid) return 'android';
+      if (isIOS) return 'ios';
+      if (isMac) return 'mac';
+      if (isWindows) return 'windows';
+      return 'other';
+    }
+
+    const platform = getPlatform();
+
+    // ── Update UI based on platform ──
+    const dlBtn = document.getElementById('downloadBtn');
+    const dlBtnText = document.getElementById('dlBtnText');
+    const pillCta = document.getElementById('pillCta');
+    const pillCtaText = document.getElementById('pillCtaText');
+    const heroBadge = document.getElementById('heroBadgeText');
+
+    const openWebAppBtn = document.getElementById('openWebAppBtn');
+
+    if (platform === 'android') {
+      // Android: direct same-origin APK download only, remove Open Web App option
+      if (openWebAppBtn) openWebAppBtn.remove();
+      dlBtn.href = '/api/download';
+      dlBtn.setAttribute('download', 'SPYTube.apk');
+      dlBtn.removeAttribute('target');
+      dlBtnText.textContent = 'Download APK';
+      pillCta.href = '/api/download';
+      pillCta.setAttribute('download', 'SPYTube.apk');
+      pillCta.removeAttribute('target');
+      pillCtaText.textContent = 'Download APK';
+      heroBadge.textContent = 'Android APK';
+    } else if (platform === 'ios') {
+      dlBtnText.textContent = 'Add to Home Screen';
+      pillCtaText.textContent = 'Install';
+      heroBadge.textContent = 'iOS & Web';
+      dlBtn.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('ios'); });
+      pillCta.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('ios'); });
+    } else if (platform === 'mac') {
+      dlBtnText.textContent = 'Install for Mac';
+      pillCtaText.textContent = 'Install';
+      heroBadge.textContent = 'macOS & Web';
+      dlBtn.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('mac'); });
+      pillCta.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('mac'); });
+    } else if (platform === 'windows') {
+      dlBtnText.textContent = 'Install for Windows';
+      pillCtaText.textContent = 'Install';
+      heroBadge.textContent = 'Windows & Web';
+      dlBtn.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('windows'); });
+      pillCta.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('windows'); });
+    } else {
+      dlBtnText.textContent = 'Install App';
+      pillCtaText.textContent = 'Install';
+      heroBadge.textContent = 'Web App';
+      dlBtn.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('other'); });
+      pillCta.addEventListener('click', (e) => { e.preventDefault(); showInstallModal('other'); });
+    }
+
+    // ── Install Tutorial Modals ──
+    function showInstallModal(plat) {
+      const modal = document.getElementById('installModal');
+      const content = document.getElementById('modalContent');
+
+      const tutorials = {
+        ios: `
+          <div style="font-size:2.5rem; margin-bottom:16px;">📱</div>
+          <h3 style="font-size:1.2rem; font-weight:700; margin-bottom:8px; color:#f5f5f7;">Install on iPhone / iPad</h3>
+          <p style="color:rgba(255,255,255,0.5); font-size:0.85rem; margin-bottom:24px;">Add SPYTube to your Home Screen for a native app experience</p>
+          <div style="text-align:left; display:flex; flex-direction:column; gap:16px;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">1</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Tap the Share button</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">The <span style="display:inline-block; transform:translateY(2px);">⬆️</span> icon at the bottom of Safari</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">2</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Scroll down and tap</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;"><strong style="color:rgba(255,255,255,0.7);">"Add to Home Screen"</strong></div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">3</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Tap "Add"</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">SPYTube will appear on your Home Screen</div>
+              </div>
+            </div>
+          </div>
+        `,
+        mac: `
+          <div style="font-size:2.5rem; margin-bottom:16px;">💻</div>
+          <h3 style="font-size:1.2rem; font-weight:700; margin-bottom:8px; color:#f5f5f7;">Install on Mac</h3>
+          <p style="color:rgba(255,255,255,0.5); font-size:0.85rem; margin-bottom:24px;">Install SPYTube as a desktop app</p>
+          <div style="text-align:left; display:flex; flex-direction:column; gap:16px;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">1</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Open in Chrome or Edge</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">Visit spytube.pages.dev in your browser</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">2</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Click the install icon</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">Look for the <strong style="color:rgba(255,255,255,0.7);">⊕</strong> or install icon in the address bar</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">3</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Click "Install"</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">SPYTube will open as a standalone app</div>
+              </div>
+            </div>
+          </div>
+        `,
+        windows: `
+          <div style="font-size:2.5rem; margin-bottom:16px;">🖥️</div>
+          <h3 style="font-size:1.2rem; font-weight:700; margin-bottom:8px; color:#f5f5f7;">Install on Windows</h3>
+          <p style="color:rgba(255,255,255,0.5); font-size:0.85rem; margin-bottom:24px;">Install SPYTube as a desktop app</p>
+          <div style="text-align:left; display:flex; flex-direction:column; gap:16px;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">1</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Open in Chrome or Edge</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">Visit spytube.pages.dev in your browser</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">2</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Click the install icon</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">Look for the <strong style="color:rgba(255,255,255,0.7);">⊕</strong> icon in the address bar</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">3</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Click "Install"</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">SPYTube installs to your desktop and taskbar</div>
+              </div>
+            </div>
+          </div>
+        `,
+        other: `
+          <div style="font-size:2.5rem; margin-bottom:16px;">🌐</div>
+          <h3 style="font-size:1.2rem; font-weight:700; margin-bottom:8px; color:#f5f5f7;">Install SPYTube</h3>
+          <p style="color:rgba(255,255,255,0.5); font-size:0.85rem; margin-bottom:24px;">Add to your device for the best experience</p>
+          <div style="text-align:left; display:flex; flex-direction:column; gap:16px;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">1</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Open your browser menu</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">Tap the ⋮ or ⋯ menu button</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">2</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Find "Install" or "Add to Home Screen"</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">The option name varies by browser</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:36px; height:36px; border-radius:10px; background:rgba(0,122,255,0.15); display:flex; align-items:center; justify-content:center; flex-shrink:0; font-size:1.1rem;">3</div>
+              <div>
+                <div style="font-weight:600; font-size:0.9rem; color:#f5f5f7;">Confirm installation</div>
+                <div style="color:rgba(255,255,255,0.4); font-size:0.78rem; margin-top:2px;">SPYTube will launch like a native app</div>
+              </div>
+            </div>
+          </div>
+        `
+      };
+
+      content.innerHTML = tutorials[plat] || tutorials['other'];
+      modal.style.display = 'flex';
+    }
+
+    // Close modal on backdrop click
+    document.getElementById('installModal').addEventListener('click', function(e) {
+      if (e.target === this) this.style.display = 'none';
+    });
+
+    // Track visit
+    fetch('/api/visit').catch(() => {});
+
+    // Fetch stats
+    async function fetchStats() {
+      try {
+        const res = await fetch('/api/stats');
+        if (res.ok) {
+          const d = await res.json();
+          if (d.downloads) animateCounter(document.getElementById('downloadCount'), d.downloads);
+          if (d.visitors) animateCounter(document.getElementById('visitorCount'), d.visitors);
+        }
+        const gl = await fetch('https://gitlab.com/api/v4/projects/88340155/releases');
+        if (gl.ok) {
+          const releases = await gl.json();
+          if (releases && releases.length > 0) {
+            const data = releases[0];
+            const el = document.getElementById('latestVersion');
+            if (el) el.textContent = (data.tag_name || 'v1.6').replace(/(\d+\.\d+)\.0$/, '$1');
+          }
+        }
+      } catch(e) { console.error('Stats fetch failed', e); }
+    }
+
+    function animateCounter(el, target) {
+      if (!el) return;
+      const dur = 1000;
+      const start = performance.now();
+      const tick = (now) => {
+        const p = Math.min((now - start) / dur, 1);
+        const eased = 1 - Math.pow(1 - p, 3);
+        el.textContent = Math.floor(target * eased).toLocaleString();
+        if (p < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+
+    fetchStats();
+
+    // Reveal on scroll
+    const obs = new IntersectionObserver((entries) => {
+      entries.forEach(e => {
+        if (e.isIntersecting) { e.target.classList.add('visible'); obs.unobserve(e.target); }
+      });
+    }, { threshold: 0.15 });
+    document.querySelectorAll('.lp-reveal').forEach(el => obs.observe(el));
+  </script>
+
+</body>
+</html>

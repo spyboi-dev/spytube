@@ -72,7 +72,7 @@ index 0000000..e3b5820
 +  return res;
 +}
 diff --git a/index.html b/index.html
-index 8c97c4b..2730dff 100644
+index 8c97c4b..f5e7362 100644
 --- a/index.html
 +++ b/index.html
 @@ -2,7 +2,7 @@
@@ -84,6 +84,49 @@ index 8c97c4b..2730dff 100644
    <meta name="theme-color" content="#050510">
    <meta name="apple-mobile-web-app-capable" content="yes">
    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+@@ -17,11 +17,15 @@
+   <meta property="og:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+   <meta property="og:url" content="https://spytube.in/">
+   <meta property="og:type" content="website">
+-  <meta property="og:image" content="https://spytube.in/screen.png">
+-  <meta property="og:image:width" content="1200">
+-  <meta property="og:image:height" content="630">
++  <meta property="og:image" content="https://spytube.in/spytube-og.jpg">
++  <meta property="og:image:width" content="1280">
++  <meta property="og:image:height" content="720">
++  <meta property="og:image:type" content="image/jpeg">
++  <meta property="og:image:alt" content="SPYTube: stream movies, series and anime">
++  <meta property="og:site_name" content="SPYTube">
+   <meta name="twitter:card" content="summary_large_image">
+-  <meta name="twitter:image" content="https://spytube.in/screen.png">
++  <meta name="twitter:image" content="https://spytube.in/spytube-og.jpg">
++  <meta name="twitter:image:alt" content="SPYTube: stream movies, series and anime">
+   <meta name="twitter:title" content="SPYTube — Stream Movies, Series & Anime">
+   <meta name="twitter:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+ 
+diff --git a/public/landing.html b/public/landing.html
+index aacf85f..0158d89 100644
+--- a/public/landing.html
++++ b/public/landing.html
+@@ -17,10 +17,14 @@
+   
+   <!-- Twitter -->
+   <meta name="twitter:card" content="summary_large_image">
+-  <meta property="og:image" content="https://spytube.in/screen.png">
+-  <meta property="og:image:width" content="1200">
+-  <meta property="og:image:height" content="630">
+-  <meta name="twitter:image" content="https://spytube.in/screen.png">
++  <meta property="og:image" content="https://spytube.in/spytube-og.jpg">
++  <meta property="og:image:width" content="1280">
++  <meta property="og:image:height" content="720">
++  <meta property="og:image:type" content="image/jpeg">
++  <meta property="og:image:alt" content="SPYTube: stream movies, series and anime">
++  <meta property="og:site_name" content="SPYTube">
++  <meta name="twitter:image" content="https://spytube.in/spytube-og.jpg">
++  <meta name="twitter:image:alt" content="SPYTube: stream movies, series and anime">
+   <meta name="twitter:title" content="SPYTube — Stream Movies, Series & Anime">
+   <meta name="twitter:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+ 
 diff --git a/src/api/tmdb.js b/src/api/tmdb.js
 index 10abe27..78d6112 100644
 --- a/src/api/tmdb.js
@@ -110,7 +153,7 @@ index 10abe27..78d6112 100644
      if (v !== undefined && v !== null) url.searchParams.set(k, v);
    });
 diff --git a/src/components/custom-player.js b/src/components/custom-player.js
-index e56e4d6..6287e99 100644
+index e56e4d6..746d07a 100644
 --- a/src/components/custom-player.js
 +++ b/src/components/custom-player.js
 @@ -17,7 +17,7 @@ import Hls from 'hls.js';
@@ -160,7 +203,19 @@ index e56e4d6..6287e99 100644
      const delta = isForward ? 10 : -10;
      video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
  
-@@ -697,8 +712,9 @@ export function createCustomPlayer({
+@@ -689,6 +704,11 @@ export function createCustomPlayer({
+     });
+   }
+ 
++  // Auto-play next episode when one finishes
++  video.addEventListener('ended', () => {
++    if (isTv && nextEpBtn) nextEpBtn.click();
++  });
++
+   // Toggle Remaining vs Current/Total time on tap
+   timeDisplay.addEventListener('click', (e) => {
+     e.stopPropagation();
+@@ -697,8 +717,9 @@ export function createCustomPlayer({
    });
  
    function updateTimeLabel() {
@@ -172,7 +227,7 @@ index e56e4d6..6287e99 100644
        return;
      }
      if (showRemainingTime) {
-@@ -711,7 +727,7 @@ export function createCustomPlayer({
+@@ -711,19 +732,20 @@ export function createCustomPlayer({
  
    // ── Scrubber & Time Updates ─────────────────────────────────
    video.addEventListener('timeupdate', () => {
@@ -181,7 +236,15 @@ index e56e4d6..6287e99 100644
        const pct = (video.currentTime / video.duration) * 100;
        scrubberPlayed.style.width = `${pct}%`;
        scrubberThumb.style.left = `${pct}%`;
-@@ -723,7 +739,7 @@ export function createCustomPlayer({
+       updateTimeLabel();
+-      if (video.currentTime > 5) {
+-        savePosition(storageKey, video.currentTime);
+-      }
++    }
++    // Save resume position even when duration is unknown (Infinity on the MKV MSE path)
++    if (video.currentTime > 5) {
++      savePosition(storageKey, video.currentTime);
+     }
    });
  
    video.addEventListener('progress', () => {
@@ -190,7 +253,7 @@ index e56e4d6..6287e99 100644
        const bufferedEnd = video.buffered.end(video.buffered.length - 1);
        const pct = (bufferedEnd / video.duration) * 100;
        scrubberBuffered.style.width = `${pct}%`;
-@@ -734,7 +750,7 @@ export function createCustomPlayer({
+@@ -734,7 +756,7 @@ export function createCustomPlayer({
      const rect = scrubberContainer.getBoundingClientRect();
      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
      const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -199,7 +262,7 @@ index e56e4d6..6287e99 100644
        video.currentTime = pos * video.duration;
        scrubberPlayed.style.width = `${pos * 100}%`;
        scrubberThumb.style.left = `${pos * 100}%`;
-@@ -2132,6 +2148,8 @@ export function createCustomPlayer({
+@@ -2132,6 +2154,8 @@ export function createCustomPlayer({
    async function extractAndPlay() {
      setLoadingState(true, 'Extracting streams & subtitles...');
      errorWrap.style.display = 'none';
@@ -208,7 +271,7 @@ index e56e4d6..6287e99 100644
  
      try {
        const params = new URLSearchParams({
-@@ -2215,12 +2233,26 @@ export function createCustomPlayer({
+@@ -2215,12 +2239,26 @@ export function createCustomPlayer({
        activeQuality = 'Auto';
        setQualityButtonLabel('Quality');
  
@@ -235,7 +298,7 @@ index e56e4d6..6287e99 100644
          extractAndPlay();
        }, 2000);
      }
-@@ -2231,6 +2263,20 @@ export function createCustomPlayer({
+@@ -2231,6 +2269,20 @@ export function createCustomPlayer({
      extractAndPlay();
    });
  
@@ -291,7 +354,7 @@ index 9c7b51f..35f0775 100644
  // ── Initialize ─────────────────────────────────────────────────
  function initApp() {
 diff --git a/src/pages/detail.js b/src/pages/detail.js
-index cfa9b9e..e249d38 100644
+index cfa9b9e..2258425 100644
 --- a/src/pages/detail.js
 +++ b/src/pages/detail.js
 @@ -30,7 +30,7 @@ export async function renderDetail(container, params) {
@@ -303,7 +366,57 @@ index cfa9b9e..e249d38 100644
        `/detail/${type}/${id}`
      );
  
-@@ -434,7 +434,6 @@ export async function renderDetail(container, params) {
+@@ -38,6 +38,7 @@ export async function renderDetail(container, params) {
+     container.innerHTML = '';
+ 
+     let currentSeason = 1;
++    let goToSeason = null;
+     let currentEpisode = 1;
+     let activePlayerInstance = null;
+     let activePlayerOverlay = null;
+@@ -113,7 +114,21 @@ export async function renderDetail(container, params) {
+         episodes: currentEpisodesList,
+         onBack: closePlayerOverlay,
+         onDownloadClick: () => openDownloadModal(currentSeason, currentEpisode),
+-        onEpisodeChange: (newSeason, newEp) => {
++        onEpisodeChange: async (newSeason, newEp) => {
++          // Next Episode past the end of the season: roll to next season, or stop at the series end
++          const eps = (currentEpisodesList || []).map(e => Number(e.episode_number)).filter(Number.isFinite);
++          const maxEp = eps.length ? Math.max(...eps) : null;
++          if (maxEp && newSeason === currentSeason && newEp > maxEp) {
++            if (data.number_of_seasons && currentSeason < data.number_of_seasons && goToSeason) {
++              const nextS = currentSeason + 1;
++              currentEpisode = 1;
++              await goToSeason(nextS);
++              openPlayerOverlay(nextS, 1);
++            } else {
++              showToast('That was the last episode', 'info');
++            }
++            return;
++          }
+           currentSeason = newSeason;
+           currentEpisode = newEp;
+           const epListWrap = container.querySelector('.app-episodes-list');
+@@ -271,6 +286,18 @@ export async function renderDetail(container, params) {
+             });
+           });
+ 
++          const dlAnchor = item.querySelector('.dl-btn-download-icon');
++          if (dlAnchor) {
++            dlAnchor.addEventListener('click', () => {
++              try {
++                const list = JSON.parse(localStorage.getItem('spytube_downloads') || '[]');
++                const entry = { id: id, type: isTv ? 'tv' : 'movie', title: title, poster_path: data.poster_path || '', at: Date.now() };
++                const next = [entry, ...list.filter(x => !(String(x.id) === String(id) && x.type === entry.type))].slice(0, 100);
++                localStorage.setItem('spytube_downloads', JSON.stringify(next));
++              } catch (e) { /* ignore */ }
++            });
++          }
++
+           const copyBtn = item.querySelector('.dl-btn-copy-icon');
+           copyBtn.addEventListener('click', async (e) => {
+             e.stopPropagation();
+@@ -434,7 +461,6 @@ export async function renderDetail(container, params) {
      if (year) metaItems.push(`<span class="app-meta-item">${year}</span>`);
      metaItems.push(`<span class="app-meta-tag">${mediaTypeLabel}</span>`);
      if (runtimeStr) metaItems.push(`<span class="app-meta-item">${runtimeStr}</span>`);
@@ -311,7 +424,7 @@ index cfa9b9e..e249d38 100644
  
      const heroMeta = el('div', 'detail-hero-overlay-meta');
      if (titleLogo && titleLogo.file_path) {
-@@ -451,6 +450,29 @@ export async function renderDetail(container, params) {
+@@ -451,6 +477,29 @@ export async function renderDetail(container, params) {
      heroStage.appendChild(heroMeta);
      container.appendChild(heroStage);
  
@@ -341,6 +454,72 @@ index cfa9b9e..e249d38 100644
      // ── Detail Content Body ─────────────────────────────────────
      const info = el('div', 'detail-info app-detail-body');
  
+@@ -559,6 +608,10 @@ export async function renderDetail(container, params) {
+         triggerSeasonLoad(s);
+       });
+ 
++      goToSeason = async (sNum) => {
++        seasonSelect.value = String(sNum);
++        await triggerSeasonLoad(sNum);
++      };
+       triggerSeasonLoad(1);
+     }
+ 
+@@ -607,7 +660,17 @@ export async function renderDetail(container, params) {
+     container.appendChild(info);
+   } catch (err) {
+     console.error('Detail page error:', err);
+-    container.innerHTML = `<div class="empty-state"><div class="empty-state-text">Failed to load details</div></div>`;
++    container.innerHTML = `
++      <div class="not-found-page"><div class="not-found-box">
++        <div class="not-found-title">Couldn't load this title</div>
++        <div class="not-found-text">It may not exist, or the connection dropped.</div>
++        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
++          <a class="not-found-btn" href="#" id="detail-retry">Try again</a>
++          <a class="not-found-btn" style="background:rgba(255,255,255,0.16)" href="/">Go to Home</a>
++        </div>
++      </div></div>`;
++    const retry = container.querySelector('#detail-retry');
++    if (retry) retry.addEventListener('click', (e) => { e.preventDefault(); window.location.reload(); });
+   }
+ }
+ 
+diff --git a/src/pages/downloads.js b/src/pages/downloads.js
+index c36633b..43e9416 100644
+--- a/src/pages/downloads.js
++++ b/src/pages/downloads.js
+@@ -1,9 +1,14 @@
+ import * as tmdb from '../api/tmdb.js';
+ import { navigate } from '../utils/router.js';
+ 
++function esc(s) {
++  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
++}
++
+ export function renderDownloads(container) {
+   const tmdbImageBase = 'https://image.tmdb.org/t/p/w500';
+-  let downloads = JSON.parse(localStorage.getItem('spytube_downloads') || '[]');
++  let downloads = [];
++  try { downloads = JSON.parse(localStorage.getItem('spytube_downloads') || '[]'); } catch (e) { downloads = []; }
+ 
+   container.innerHTML = `
+     <div class="page-header">
+@@ -32,13 +37,13 @@ export function renderDownloads(container) {
+       card.className = 'media-card';
+       card.innerHTML = `
+         <div class="media-card-poster">
+-          <img src="${item.poster_path ? tmdbImageBase + item.poster_path : '/app/icons/icon-512.png'}" alt="${item.title}" loading="lazy" />
++          <img src="${item.poster_path ? tmdbImageBase + item.poster_path : '/icons/icon-512.png'}" alt="${esc(item.title)}" loading="lazy" />
+           <div class="media-overlay">
+             <svg viewBox="0 0 24 24" fill="white" width="48" height="48"><path d="M8 5v14l11-7z"/></svg>
+           </div>
+         </div>
+         <div class="media-info" style="margin-top: 8px;">
+-          <div class="media-card-title">${item.title}</div>
++          <div class="media-card-title">${esc(item.title)}</div>
+           <div class="media-meta" style="font-size: 0.8rem; color: var(--color-text-secondary);">${item.type === 'movie' ? 'Movie' : 'TV Series'}</div>
+         </div>
+       `;
 diff --git a/src/pages/not-found.js b/src/pages/not-found.js
 new file mode 100644
 index 0000000..e252621
@@ -362,7 +541,7 @@ index 0000000..e252621
 +  `;
 +}
 diff --git a/src/pages/search.js b/src/pages/search.js
-index f780771..bc1032f 100644
+index f780771..87e7b91 100644
 --- a/src/pages/search.js
 +++ b/src/pages/search.js
 @@ -7,6 +7,10 @@ import { el } from '../utils/dom.js';
@@ -385,8 +564,36 @@ index f780771..bc1032f 100644
      </div>
      <div id="search-results" class="search-results container"></div>
    `;
-@@ -43,11 +47,11 @@ async function doSearch(query, container) {
+@@ -22,13 +26,17 @@ export async function renderSearch(container, params) {
+   const input = container.querySelector('#search-input');
+   const results = container.querySelector('#search-results');
+ 
+-  if (query) doSearch(query, results);
++  if (query) {
++    history.replaceState(null, '', '/search?q=' + encodeURIComponent(query));
++    doSearch(query, results);
++  }
+ 
+   const debouncedSearch = debounce((q) => {
+     if (q.length >= 2) {
+       history.replaceState(null, '', '/search?q=' + encodeURIComponent(q));
+       doSearch(q, results);
+     } else {
++      searchSeq++;
+       results.innerHTML = '';
+       history.replaceState(null, '', '/search');
+     }
+@@ -37,28 +45,31 @@ export async function renderSearch(container, params) {
+   input.addEventListener('input', (e) => debouncedSearch(e.target.value.trim()));
+ }
+ 
++let searchSeq = 0;
+ async function doSearch(query, container) {
++  const mySeq = ++searchSeq;
+   container.innerHTML = '<div class="shimmer" style="width:100%;height:200px;border-radius:10px"></div>';
+   try {
      const data = await tmdb.searchMulti(query);
++    if (mySeq !== searchSeq) return; // a newer search started
      const items = (data.results || []).filter(r => r.media_type !== 'person');
      if (!items.length) {
 -      container.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></div><div class="empty-state-text">No results for "${query}"</div></div>`;
@@ -395,15 +602,344 @@ index f780771..bc1032f 100644
      }
  
 -    container.innerHTML = `<div class="search-results-info">${data.total_results} results for "${query}"</div>`;
-+    container.innerHTML = `<div class="search-results-info">${data.total_results} results for "${esc(query)}"</div>`;
++    container.innerHTML = `<div class="search-results-info">${items.length}${data.total_pages > 1 ? '+' : ''} results for "${esc(query)}"</div>`;
      const grid = el('div', 'media-grid');
      items.forEach(item => {
        const card = el('div', 'media-card');
+       const poster = tmdb.img.poster(item.poster_path);
+       card.innerHTML = `
+         <div class="media-card-poster">
+-          ${poster ? `<img src="${poster}" alt="${item.title || item.name}" loading="lazy">` : ''}
++          ${poster ? `<img src="${poster}" alt="${esc(item.title || item.name)}" loading="lazy">` : ''}
+           ${item.vote_average ? `<div class="media-card-rating">★ ${formatRating(item.vote_average)}</div>` : ''}
+           <div class="media-card-quality">${item.media_type === 'tv' ? 'TV' : 'MOV'}</div>
+         </div>
+-        <div class="media-card-title">${item.title || item.name}</div>
++        <div class="media-card-title">${esc(item.title || item.name)}</div>
+         <div class="media-card-year">${formatYear(item.release_date || item.first_air_date)}</div>
+       `;
+       card.addEventListener('click', () => {
+@@ -68,6 +79,7 @@ async function doSearch(query, container) {
+     });
+     container.appendChild(grid);
+   } catch (err) {
++    if (mySeq !== searchSeq) return;
+     container.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><div class="empty-state-text">Search failed</div></div>`;
+   }
+ }
+diff --git a/src/styles/base.css b/src/styles/base.css
+index f516b8d..dbd3ab5 100644
+--- a/src/styles/base.css
++++ b/src/styles/base.css
+@@ -305,7 +305,7 @@ input, textarea { font: inherit; color: inherit; background: none; border: none;
+   animation: splashLogoIn 1s cubic-bezier(0.22, 1, 0.36, 1) 0.3s both;
+   position: relative;
+   z-index: 3;
+-  text-shadow: 0 0 40px rgba(229,9,20,0.3);
++  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+ }
+ .splash-logo .accent { color: #E50914; }
+ 
+@@ -371,7 +371,7 @@ input, textarea { font: inherit; color: inherit; background: none; border: none;
+   height: 100%;
+   border-radius: 2px;
+   background: linear-gradient(90deg, #E50914, #FF4D4D);
+-  box-shadow: 0 0 12px rgba(229,9,20,0.5);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+   animation: splashBar 1.8s cubic-bezier(0.4, 0, 0.2, 1) 0.8s both;
+ }
+ 
 diff --git a/src/styles/components.css b/src/styles/components.css
-index 737e1a5..115ba21 100644
+index 737e1a5..a9cb502 100644
 --- a/src/styles/components.css
 +++ b/src/styles/components.css
-@@ -2722,3 +2722,56 @@
+@@ -18,7 +18,7 @@
+   pointer-events: none;
+   display: flex;
+   justify-content: center;
+-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .nav.scrolled {
+   top: 12px;
+@@ -38,7 +38,7 @@
+   pointer-events: auto;
+   margin: 0 auto;
+   max-width: fit-content;
+-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .nav.scrolled .nav-inner {
+   background: rgba(16, 16, 24, 0.85);
+@@ -71,7 +71,7 @@
+ }
+ .nav-logo .accent {
+   color: #E50914;
+-  text-shadow: 0 0 16px rgba(229, 9, 20, 0.65);
++  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+ }
+ 
+ .nav-links {
+@@ -96,7 +96,7 @@
+   font-size: 0.82rem;
+   font-weight: 600;
+   color: rgba(255, 255, 255, 0.68);
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+   white-space: nowrap;
+   text-decoration: none;
+   position: relative;
+@@ -122,7 +122,7 @@
+   display: flex;
+   align-items: center;
+   justify-content: center;
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+   margin-left: 4px;
+ }
+@@ -131,7 +131,7 @@
+   border-color: rgba(229, 9, 20, 0.5);
+   color: #fff;
+   transform: scale(1.08);
+-  box-shadow: 0 0 18px rgba(229, 9, 20, 0.45);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+ }
+ 
+ @media (max-width: 768px) {
+@@ -250,7 +250,7 @@
+   font-weight: 700;
+   font-size: 1rem;
+   cursor: pointer;
+-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), color 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .btn-glass-pill:hover {
+   transform: translateY(-2px) scale(1.03);
+@@ -274,7 +274,7 @@
+   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+   color: #fff;
+   cursor: pointer;
+-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), color 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .btn-glass-circle:hover {
+   background: rgba(48, 48, 56, 0.72);
+@@ -296,13 +296,13 @@
+   border-radius: var(--radius-pill);
+   background: rgba(255, 255, 255, 0.25);
+   border: 1px solid rgba(255, 255, 255, 0.15);
+-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+   cursor: pointer;
+ }
+ .hero-dot.active {
+   background: #E50914;
+   width: 28px;
+-  box-shadow: 0 0 12px rgba(229, 9, 20, 0.6);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+   border-color: rgba(229, 9, 20, 0.5);
+ }
+ 
+@@ -315,7 +315,7 @@
+   border-radius: var(--radius-pill);
+   font-size: 0.9rem;
+   font-weight: 600;
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+   white-space: nowrap;
+   position: relative;
+   overflow: hidden;
+@@ -372,7 +372,7 @@
+   backdrop-filter: blur(28px) saturate(190%);
+   -webkit-backdrop-filter: blur(28px) saturate(190%);
+   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+   color: #F0F0FF;
+   cursor: pointer;
+ }
+@@ -392,7 +392,7 @@
+   flex-shrink: 0;
+   width: 160px;
+   cursor: pointer;
+-  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
++  transition: transform 0.2s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease;
+   border-radius: var(--radius-lg);
+ }
+ .media-card:hover {
+@@ -499,7 +499,7 @@
+   flex-shrink: 0;
+   width: 150px;
+   cursor: pointer;
+-  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
++  transition: transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+   padding-left: 20px;
+ }
+ .top10-card:hover {
+@@ -513,7 +513,7 @@
+   line-height: 0.8;
+   color: #050510;
+   -webkit-text-stroke: 2.5px rgba(229, 9, 20, 0.85);
+-  text-shadow: 0 0 20px rgba(229, 9, 20, 0.4);
++  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+   z-index: 2;
+   pointer-events: none;
+   font-family: var(--font-display);
+@@ -559,7 +559,7 @@
+   border-radius: var(--radius-pill);
+   background: rgba(255, 255, 255, 0.04);
+   border: 1px solid rgba(255, 255, 255, 0.08);
+-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+   display: inline-flex;
+   align-items: center;
+   gap: 4px;
+@@ -636,7 +636,7 @@
+   font-size: 1.05rem;
+   font-weight: 500;
+   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), color 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+   outline: none;
+ }
+ .search-input:focus {
+@@ -684,7 +684,7 @@
+   background: rgba(255, 255, 255, 0.04);
+   border: 1px solid transparent;
+   color: rgba(255,255,255,0.65);
+-  transition: all 0.25s var(--ease-glass);
++  transition: transform 0.25s var(--ease-glass), opacity 0.25s var(--ease-glass), background-color 0.25s var(--ease-glass), border-color 0.25s var(--ease-glass), color 0.25s var(--ease-glass), box-shadow 0.25s var(--ease-glass);
+   text-align: center;
+   cursor: pointer;
+   white-space: nowrap;
+@@ -877,7 +877,7 @@
+   height: 18px;
+   background: #E50914;
+   border-radius: 2px;
+-  box-shadow: 0 0 10px rgba(229, 9, 20, 0.6);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+   flex-shrink: 0;
+ }
+ 
+@@ -895,7 +895,7 @@
+   width: 6px; height: 6px;
+   border-radius: 50%;
+   background: var(--color-red);
+-  box-shadow: 0 0 6px rgba(229,9,20,0.4);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+   animation: pulse 2s infinite;
+ }
+ 
+@@ -914,7 +914,7 @@
+   width: 80px;
+   padding: 8px 4px;
+   border-radius: var(--radius-md);
+-  transition: all 0.2s var(--ease-glass);
++  transition: transform 0.2s var(--ease-glass), opacity 0.2s var(--ease-glass), background-color 0.2s var(--ease-glass), border-color 0.2s var(--ease-glass), color 0.2s var(--ease-glass), box-shadow 0.2s var(--ease-glass);
+ }
+ .cast-card:hover {
+   background: rgba(255, 255, 255, 0.06);
+@@ -973,7 +973,7 @@
+   border: 1px solid transparent;
+   color: var(--color-text-secondary);
+   white-space: nowrap;
+-  transition: all 0.25s var(--ease-glass);
++  transition: transform 0.25s var(--ease-glass), opacity 0.25s var(--ease-glass), background-color 0.25s var(--ease-glass), border-color 0.25s var(--ease-glass), color 0.25s var(--ease-glass), box-shadow 0.25s var(--ease-glass);
+   cursor: pointer;
+ }
+ .season-tab:hover {
+@@ -1005,7 +1005,7 @@
+   -webkit-backdrop-filter: blur(28px) saturate(190%);
+   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+   cursor: pointer;
+-  transition: all 0.25s var(--ease-glass);
++  transition: transform 0.25s var(--ease-glass), opacity 0.25s var(--ease-glass), background-color 0.25s var(--ease-glass), border-color 0.25s var(--ease-glass), color 0.25s var(--ease-glass), box-shadow 0.25s var(--ease-glass);
+ }
+ .episode-card:hover {
+   background: rgba(48, 48, 56, 0.72);
+@@ -1158,7 +1158,7 @@
+   color: #D0D0E0;
+   white-space: nowrap;
+   cursor: pointer;
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .category-chip:hover {
+   background: rgba(48, 48, 56, 0.72);
+@@ -1221,7 +1221,7 @@
+   font-weight: 600;
+   color: var(--color-text-secondary);
+   border: 1px solid transparent;
+-  transition: all 0.25s var(--ease-glass);
++  transition: transform 0.25s var(--ease-glass), opacity 0.25s var(--ease-glass), background-color 0.25s var(--ease-glass), border-color 0.25s var(--ease-glass), color 0.25s var(--ease-glass), box-shadow 0.25s var(--ease-glass);
+   cursor: pointer;
+ }
+ .tab:hover {
+@@ -1278,7 +1278,7 @@
+   text-decoration: none;
+   border: 1px solid rgba(255, 255, 255, 0.16);
+   cursor: pointer;
+-  transition: all 0.25s var(--ease-glass);
++  transition: transform 0.25s var(--ease-glass), opacity 0.25s var(--ease-glass), background-color 0.25s var(--ease-glass), border-color 0.25s var(--ease-glass), color 0.25s var(--ease-glass), box-shadow 0.25s var(--ease-glass);
+   background: rgba(30, 30, 34, 0.55);
+   backdrop-filter: blur(28px) saturate(190%);
+   -webkit-backdrop-filter: blur(28px) saturate(190%);
+@@ -1342,7 +1342,7 @@
+   border-radius: 50%;
+   color: #A8A8C0;
+   text-decoration: none;
+-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+   position: relative;
+ }
+ 
+@@ -1466,7 +1466,7 @@
+   border-radius: 100px;
+   font-weight: 600;
+   cursor: pointer;
+-  transition: all 0.2s;
++  transition: transform 0.2s , opacity 0.2s , background-color 0.2s , border-color 0.2s , color 0.2s , box-shadow 0.2s;
+ }
+ .update-banner button:hover {
+   transform: scale(1.05);
+@@ -2038,7 +2038,7 @@
+   background: #E50914;
+   border-radius: 50%;
+   transform: translate(-50%, -50%);
+-  box-shadow: 0 0 8px rgba(229, 9, 20, 0.8);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+   transition: transform 0.15s ease;
+ }
+ 
+@@ -2314,7 +2314,7 @@
+   border: 1px solid rgba(255, 255, 255, 0.08);
+   color: rgba(255, 255, 255, 0.92);
+   cursor: pointer;
+-  transition: all 0.15s ease;
++  transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+ }
+ 
+ .custom-player-item:hover {
+@@ -2403,7 +2403,7 @@
+   background: rgba(255, 255, 255, 0.04);
+   border: 1px solid rgba(255, 255, 255, 0.08);
+   cursor: pointer;
+-  transition: all 0.16s ease;
++  transition: transform 0.16s ease, opacity 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+ }
+ 
+ .player-episode-row:hover {
+@@ -2676,7 +2676,7 @@
+ /* Cast button: red + glow while a cast session is live */
+ .custom-player-icon-btn.btn-cast.cast-active {
+   color: #E50914;
+-  filter: drop-shadow(0 0 6px rgba(229, 9, 20, 0.65));
++  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+ }
+ .custom-player-icon-btn.btn-cast:active {
+   transform: scale(0.92);
+@@ -2722,3 +2722,100 @@
  @media (max-width: 420px) {
    .custom-player-action-item { padding: 8px 11px; gap: 5px; font-size: 0.76rem; }
  }
@@ -446,8 +982,13 @@ index 737e1a5..115ba21 100644
 +  .custom-player-actions-bar .btn-quality .action-label { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 +  .custom-player-actions-bar { gap: 2px; }
 +  .custom-player-action-item { padding: 8px 9px; }
-+  /* Everything fits, so drop the fade mask that cut off the last button */
-+  .custom-player-actions-scroll { -webkit-mask-image: none; mask-image: none; }
++  /* Series has Episodes too: icon-only so the row fits */
++  .custom-player-actions-bar .btn-episodes .action-label { display: none; }
++}
++@media (max-width: 400px) {
++  /* Speed value stays visible in its sheet; keep only the icon on small phones */
++  .custom-player-actions-bar .btn-speed .action-label { display: none; }
++  .custom-player-action-item { padding: 8px 7px; }
 +}
 +/* Player title: let it shrink with an ellipsis instead of being squeezed out by the status text */
 +.custom-player-title-wrap { min-width: 0; }
@@ -460,6 +1001,121 @@ index 737e1a5..115ba21 100644
 +.not-found-title { font-size: 1.3rem; font-weight: 700; margin: 10px 0 6px; color: #fff; }
 +.not-found-text { color: rgba(255,255,255,0.65); margin-bottom: 18px; font-size: 0.95rem; }
 +.not-found-btn { display: inline-block; background: #E50914; color: #fff; padding: 10px 24px; border-radius: 999px; font-weight: 600; text-decoration: none; }
++@media (max-width: 380px) {
++  .custom-player-actions-bar { gap: 0; }
++}
++
++/* ── Press feedback (transform only) ─────────────────────────── */
++.app-btn-play-pill, .app-btn-dl-circle, .app-episode-row,
++.custom-player-action-item, .custom-player-icon-btn, .custom-player-nosource-retry, .custom-player-nosource-back, .not-found-btn {
++  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background-color 160ms ease-out, opacity 160ms ease-out;
++}
++.app-btn-play-pill:active, .app-btn-dl-circle:active, .app-episode-row:active,
++.custom-player-action-item:active, .custom-player-icon-btn:active,
++.custom-player-nosource-retry:active, .custom-player-nosource-back:active, .not-found-btn:active {
++  transform: scale(0.97);
++}
++
++/* ── Touch targets: 44px on phones (player action bar) ───────── */
++@media (max-width: 520px) {
++  .custom-player-actions-bar .custom-player-action-item { min-height: 44px; min-width: 44px; justify-content: center; }
++}
++@media (max-width: 400px) {
++  /* keep 6 targets of 44px inside 360px: Audio also becomes icon-only */
++  .custom-player-actions-bar .btn-subs .action-label::after { content: none; }
++  .custom-player-actions-bar .custom-player-action-item { padding: 8px 4px; }
++}
++
++/* ── Reduced motion ──────────────────────────────────────────── */
++@media (prefers-reduced-motion: reduce) {
++  *, *::before, *::after {
++    animation-duration: 0.01ms !important;
++    animation-iteration-count: 1 !important;
++    transition-duration: 0.01ms !important;
++    scroll-behavior: auto !important;
++  }
++}
++
++/* Landscape phones: Fullscreen is in the top bar already */
++@media (max-height: 500px) {
++  .custom-player-actions-bar .btn-fullscreen { display: none; }
++}
+diff --git a/src/styles/pages.css b/src/styles/pages.css
+index 1427923..783dd6e 100644
+--- a/src/styles/pages.css
++++ b/src/styles/pages.css
+@@ -258,7 +258,7 @@
+   min-width: 148px;
+   padding: 0 24px;
+   border-radius: 999px;
+-  background: linear-gradient(180deg, #F01621 0%, #D90812 100%);
++  background: linear-gradient(180deg, #D4101A 0%, #BD0C16 100%);
+   border: 1px solid rgba(255, 255, 255, 0.24);
+   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 8px 24px rgba(229, 9, 20, 0.36);
+   color: #FFFFFF;
+@@ -608,7 +608,7 @@
+   justify-content: center;
+   flex-shrink: 0;
+   cursor: pointer;
+-  transition: all 0.18s ease;
++  transition: transform 0.18s ease, opacity 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+ }
+ 
+ .app-ep-dl-btn:hover {
+@@ -751,7 +751,7 @@
+   justify-content: center;
+   cursor: pointer;
+   z-index: 10;
+-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .detail-header-play:hover {
+   transform: translate(-50%, -50%) scale(1.12);
+@@ -826,7 +826,7 @@
+   align-items: center;
+   justify-content: center;
+   cursor: pointer;
+-  transition: all 0.2s ease;
++  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+ }
+ .dl-modal-close:hover {
+   color: #fff;
+@@ -850,7 +850,7 @@
+   border: 1px solid rgba(255, 255, 255, 0.08);
+   border-radius: 16px;
+   text-decoration: none;
+-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
++  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+ .dl-link-card:hover {
+   background: rgba(255, 255, 255, 0.08);
+@@ -905,7 +905,7 @@
+   color: rgba(255, 255, 255, 0.85);
+   flex-shrink: 0;
+   cursor: pointer;
+-  transition: all 0.2s ease;
++  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+ }
+ .dl-btn-copy-icon:hover {
+   background: rgba(255, 255, 255, 0.16);
+@@ -930,7 +930,7 @@
+   color: #E50914;
+   flex-shrink: 0;
+   text-decoration: none;
+-  transition: all 0.2s ease;
++  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+ }
+ .dl-btn-download-icon:hover {
+   background: #E50914;
+@@ -950,7 +950,7 @@
+   font-weight: 600;
+   cursor: pointer;
+   border: 1px solid rgba(255,255,255,0.15);
+-  transition: all 0.2s ease;
++  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+   text-decoration: none;
+   white-space: nowrap;
+ }
 diff --git a/src/utils/router.js b/src/utils/router.js
 index 3b4894a..9fc0ac7 100644
 --- a/src/utils/router.js

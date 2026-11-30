@@ -704,6 +704,11 @@ export function createCustomPlayer({
     });
   }
 
+  // Auto-play next episode when one finishes
+  video.addEventListener('ended', () => {
+    if (isTv && nextEpBtn) nextEpBtn.click();
+  });
+
   // Toggle Remaining vs Current/Total time on tap
   timeDisplay.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -732,9 +737,10 @@ export function createCustomPlayer({
       scrubberPlayed.style.width = `${pct}%`;
       scrubberThumb.style.left = `${pct}%`;
       updateTimeLabel();
-      if (video.currentTime > 5) {
-        savePosition(storageKey, video.currentTime);
-      }
+    }
+    // Save resume position even when duration is unknown (Infinity on the MKV MSE path)
+    if (video.currentTime > 5) {
+      savePosition(storageKey, video.currentTime);
     }
   });
 

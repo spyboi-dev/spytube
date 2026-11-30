@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#050510">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>SPYTube — Stream Movies, Series & Anime</title>
+  <meta name="description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+  <meta name="keywords" content="SPYTube, free movies, stream series, anime, live tv, no ads, watch movies online, spytube.in">
+  
+  <link rel="canonical" href="https://spytube.in/">
+  
+  <!-- Open Graph -->
+  <meta property="og:title" content="SPYTube — Stream Movies, Series & Anime">
+  <meta property="og:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+  <meta property="og:url" content="https://spytube.in/">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://spytube.in/spytube-og.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="720">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:alt" content="SPYTube: stream movies, series and anime">
+  <meta property="og:site_name" content="SPYTube">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://spytube.in/spytube-og.jpg">
+  <meta name="twitter:image:alt" content="SPYTube: stream movies, series and anime">
+  <meta name="twitter:title" content="SPYTube — Stream Movies, Series & Anime">
+  <meta name="twitter:description" content="SPYTube — Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up, just pure entertainment.">
+
+  <!-- JSON-LD -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SPYTube",
+    "operatingSystem": "Android, Web, Windows, macOS, iOS",
+    "applicationCategory": "EntertainmentApplication",
+    "description": "Stream Movies, TV Series, Anime, and Live TV for free. No ads, no sign-up.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "url": "https://spytube.in/"
+  }
+  </script>
+
+  <meta name="apple-mobile-web-app-title" content="SPYTube">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="512x512" href="/icons/icon-512.png">
+  <link rel="preconnect" href="https://api.themoviedb.org">
+  <link rel="preconnect" href="https://image.tmdb.org">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- SPYTube AdBlocker: runs FIRST, before any bundle loads -->
+  <script>
+  (function(){var B=['interlinecustomroofingllc.com','pushnami.com','doubleclick.net','popads.net','popcash.net','propellerads.com','trafficjunky.com','exoclick.com','juicyads.com','adsterra.com','hilltopads.net','clickadu.com','richpush.co','evadav.com','pushground.com'];function k(u){if(!u||typeof u!=='string')return false;try{var h=new URL(u,location.href).hostname;return B.some(function(d){return h===d||h.endsWith('.'+d)})}catch(e){return false}}var O=window.open;window.open=function(u){if(!u||k(u))return null;return O.apply(this,arguments)};document.addEventListener('click',function(e){var a=e.target.closest?e.target.closest('a'):null;if(a&&a.href&&k(a.href)){e.preventDefault();e.stopImmediatePropagation()}},true);setInterval(function(){if(k(location.href))location.replace(location.origin)},500)})();
+  </script>
+  <iframe id="landing-frame" src="/landing" style="position:fixed; top:0; left:0; width:100%; height:100%; border:none; z-index:9999;"></iframe>
+  <div id="app" style="display: none;"></div>
+  
+  <script>
+    // Expose startPWA for landing page "Open Web App" button
+    window.startPWA = function() {
+      // Android devices: Direct APK download only, do not open web app
+      if (/android/i.test(navigator.userAgent || '')) {
+        window.location.href = '/api/download';
+        return;
+      }
+      // If main.js has loaded, use its initApp; otherwise show app and let DOMContentLoaded handle it
+      if (window.initApp) {
+        window.initApp();
+      } else {
+        var frame = document.getElementById('landing-frame');
+        if (frame) frame.remove();
+        document.getElementById('app').style.display = 'block';
+      }
+    };
+
+    // Auto-skip landing page if in PWA mode (including iOS standalone)
+    var isPWA = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true || window.location.search.indexOf('source=pwa') !== -1;
+    var hasRoute = window.location.pathname.length > 1;
+    if (isPWA || hasRoute) {
+      var frame = document.getElementById('landing-frame');
+      if (frame) frame.remove();
+      document.getElementById('app').style.display = 'block';
+    }
+  </script>
+  
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
