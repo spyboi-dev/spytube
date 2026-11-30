@@ -1,0 +1,533 @@
+diff --git a/functions/api/stream-proxy.js b/functions/api/stream-proxy.js
+index 5cc6a71..47a39cb 100644
+--- a/functions/api/stream-proxy.js
++++ b/functions/api/stream-proxy.js
+@@ -219,6 +219,26 @@ export async function onRequest(context) {
+     });
+   }
+ 
++  // CAP FIX (skipped when cors=1: the web player reads these via fetch(), and storage hosts send no CORS headers): for plain video files on direct cloud storage (signed R2 / GCS URLs, no Referer needed),
++  // hand the browser / download manager the file URL itself. Every range chunk then goes straight to
++  // storage and no longer counts as a Pages Function request. HLS playlists still go through the proxy
++  // below because their segment URLs must be rewritten.
++  if (
++    (request.method === 'GET' || request.method === 'HEAD') &&
++    /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl) &&
++    !/\.m3u8(\?|$)/i.test(targetUrl) &&
++    !url.searchParams.get('cors')
++  ) {
++    return new Response(null, {
++      status: 302,
++      headers: {
++        'Location': targetUrl,
++        'Access-Control-Allow-Origin': '*',
++        'Cache-Control': 'no-store'
++      }
++    });
++  }
++
+   const range = request.headers.get('range');
+   const isDirectCloudOrigin = /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl);
+   const headers = {
+diff --git a/functions/api/tmdb/[[path]].js b/functions/api/tmdb/[[path]].js
+new file mode 100644
+index 0000000..e3b5820
+--- /dev/null
++++ b/functions/api/tmdb/[[path]].js
+@@ -0,0 +1,36 @@
++// TMDB proxy: keeps the API key server-side (env.TMDB_API_KEY) instead of in the JS bundle.
++// GET /api/tmdb/<tmdb v3 path>?<params>  ->  https://api.tmdb.org/3/<path>?<params>&api_key=...
++export async function onRequestGet({ request, params, env }) {
++  const key = env.TMDB_API_KEY;
++  if (!key) {
++    return new Response(JSON.stringify({ error: 'tmdb proxy not configured' }), {
++      status: 503, headers: { 'Content-Type': 'application/json' }
++    });
++  }
++  const segs = Array.isArray(params.path) ? params.path : [params.path].filter(Boolean);
++  const path = segs.join('/');
++  // Only plain TMDB v3 resource paths
++  if (!path || !/^[A-Za-z0-9_\-\/]+$/.test(path) || path.includes('..')) {
++    return new Response(JSON.stringify({ error: 'bad path' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
++  }
++  const incoming = new URL(request.url);
++  const target = new URL(`https://api.tmdb.org/3/${path}`);
++  incoming.searchParams.forEach((v, k) => { if (k !== 'api_key') target.searchParams.set(k, v); });
++  target.searchParams.set('api_key', key);
++
++  const cache = caches.default;
++  const cacheKey = new Request(incoming.toString(), { method: 'GET' });
++  let res = await cache.match(cacheKey);
++  if (res) return res;
++
++  const upstream = await fetch(target.toString(), { headers: { Accept: 'application/json' } });
++  res = new Response(upstream.body, {
++    status: upstream.status,
++    headers: {
++      'Content-Type': upstream.headers.get('Content-Type') || 'application/json',
++      'Cache-Control': upstream.ok ? 'public, max-age=600' : 'no-store'
++    }
++  });
++  if (upstream.ok) { try { await cache.put(cacheKey, res.clone()); } catch (e) {} }
++  return res;
++}
+diff --git a/index.html b/index.html
+index 8c97c4b..2730dff 100644
+--- a/index.html
++++ b/index.html
+@@ -2,7 +2,7 @@
+ <html lang="en">
+ <head>
+   <meta charset="UTF-8">
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
++  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+   <meta name="theme-color" content="#050510">
+   <meta name="apple-mobile-web-app-capable" content="yes">
+   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+diff --git a/src/api/tmdb.js b/src/api/tmdb.js
+index 10abe27..78d6112 100644
+--- a/src/api/tmdb.js
++++ b/src/api/tmdb.js
+@@ -3,8 +3,8 @@
+  * All endpoints from TmdbService.java (v1.5)
+  */
+ 
+-const API_KEY = '5a4235e50596bd715288dd2ccecc5082';
+-const BASE = 'https://api.tmdb.org/3';
++// API key lives server-side in the /api/tmdb Pages function
++const BASE = '/api/tmdb';
+ const IMG_BASE = 'https://image.tmdb.org/t/p';
+ 
+ // Image URL helpers
+@@ -18,8 +18,7 @@ export const img = {
+ };
+ 
+ async function tmdbFetch(endpoint, params = {}) {
+-  const url = new URL(`${BASE}${endpoint}`);
+-  url.searchParams.set('api_key', API_KEY);
++  const url = new URL(`${BASE}${endpoint}`, window.location.origin);
+   Object.entries(params).forEach(([k, v]) => {
+     if (v !== undefined && v !== null) url.searchParams.set(k, v);
+   });
+diff --git a/src/components/custom-player.js b/src/components/custom-player.js
+index e56e4d6..6287e99 100644
+--- a/src/components/custom-player.js
++++ b/src/components/custom-player.js
+@@ -17,7 +17,7 @@ import Hls from 'hls.js';
+ import { getPosition, savePosition } from '../store/resume.js';
+ 
+ function formatTime(seconds) {
+-  if (isNaN(seconds) || seconds <= 0) return '0:00';
++  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+   const total = Math.floor(seconds);
+   const h = Math.floor(total / 3600);
+   const m = Math.floor((total % 3600) / 60);
+@@ -163,6 +163,16 @@ export function createCustomPlayer({
+         <button class="custom-player-retry-btn">Retry Now</button>
+       </div>
+ 
++      <!-- No-source state: shown when stream extraction keeps finding nothing -->
++      <div class="custom-player-nosource" style="display:none">
++        <div class="custom-player-nosource-title">No video found</div>
++        <div class="custom-player-nosource-text">We could not find a stream for this title right now.</div>
++        <div class="custom-player-nosource-actions">
++          <button class="custom-player-nosource-retry" type="button">Try again</button>
++          <button class="custom-player-nosource-back" type="button">Go back</button>
++        </div>
++      </div>
++
+       <!-- Main Controls Overlay (Hidden when locked or auto-hidden) -->
+       <div class="custom-player-overlay">
+         <!-- Top Bar -->
+@@ -294,6 +304,11 @@ export function createCustomPlayer({
+   const errorWrap = playerEl.querySelector('.custom-player-error-wrap');
+   const errorText = playerEl.querySelector('.custom-player-error-text');
+   const retryBtn = playerEl.querySelector('.custom-player-retry-btn');
++  const noSourceEl = playerEl.querySelector('.custom-player-nosource');
++  const noSourceRetry = playerEl.querySelector('.custom-player-nosource-retry');
++  const noSourceBack = playerEl.querySelector('.custom-player-nosource-back');
++  let extractFailCount = 0;
++  let extractGaveUp = false;
+   const subtitleDisplay = playerEl.querySelector('.custom-player-subtitle-display');
+   const ratingBadge = playerEl.querySelector('.custom-player-rating-badge');
+   const unlockPill = playerEl.querySelector('.custom-player-unlock-pill');
+@@ -532,7 +547,7 @@ export function createCustomPlayer({
+ 
+   // Trigger Netflix 10s Seek with cumulative seconds & 360° icon rotation (matching PlayerActivity.kt lines 1051-1081)
+   function triggerSeek(isForward, fromDoubleTap = false) {
+-    if (!video.duration) return;
++    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+     const delta = isForward ? 10 : -10;
+     video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
+ 
+@@ -697,8 +712,9 @@ export function createCustomPlayer({
+   });
+ 
+   function updateTimeLabel() {
+-    if (!video.duration || isNaN(video.duration)) {
+-      timeDisplay.textContent = '0:00';
++    if (!Number.isFinite(video.duration) || video.duration <= 0) {
++      // Unknown length (live/MSE stream): show elapsed time instead of Infinity
++      timeDisplay.textContent = formatTime(video.currentTime);
+       return;
+     }
+     if (showRemainingTime) {
+@@ -711,7 +727,7 @@ export function createCustomPlayer({
+ 
+   // ── Scrubber & Time Updates ─────────────────────────────────
+   video.addEventListener('timeupdate', () => {
+-    if (!isDraggingScrubber && video.duration) {
++    if (!isDraggingScrubber && Number.isFinite(video.duration) && video.duration > 0) {
+       const pct = (video.currentTime / video.duration) * 100;
+       scrubberPlayed.style.width = `${pct}%`;
+       scrubberThumb.style.left = `${pct}%`;
+@@ -723,7 +739,7 @@ export function createCustomPlayer({
+   });
+ 
+   video.addEventListener('progress', () => {
+-    if (video.duration && video.buffered.length > 0) {
++    if (Number.isFinite(video.duration) && video.duration > 0 && video.buffered.length > 0) {
+       const bufferedEnd = video.buffered.end(video.buffered.length - 1);
+       const pct = (bufferedEnd / video.duration) * 100;
+       scrubberBuffered.style.width = `${pct}%`;
+@@ -734,7 +750,7 @@ export function createCustomPlayer({
+     const rect = scrubberContainer.getBoundingClientRect();
+     const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+     const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+-    if (video.duration) {
++    if (Number.isFinite(video.duration) && video.duration > 0) {
+       video.currentTime = pos * video.duration;
+       scrubberPlayed.style.width = `${pos * 100}%`;
+       scrubberThumb.style.left = `${pos * 100}%`;
+@@ -2132,6 +2148,8 @@ export function createCustomPlayer({
+   async function extractAndPlay() {
+     setLoadingState(true, 'Extracting streams & subtitles...');
+     errorWrap.style.display = 'none';
++    if (noSourceEl) noSourceEl.style.display = 'none';
++    extractGaveUp = false;
+ 
+     try {
+       const params = new URLSearchParams({
+@@ -2215,12 +2233,26 @@ export function createCustomPlayer({
+       activeQuality = 'Auto';
+       setQualityButtonLabel('Quality');
+ 
++      extractFailCount = 0;
+       currentSourceIndex = 0;
+       loadSource(allSources[0]);
+     } catch (err) {
+       console.error('Stream extraction failed:', err);
++      // Player was closed while extracting: stop the retry loop
++      if (!playerEl.isConnected) return;
++      extractFailCount++;
++      if (extractFailCount >= 3) {
++        // Give up and tell the user instead of spinning forever
++        extractGaveUp = true;
++        setLoadingState(false, '');
++        playBtn.style.display = 'none';
++        if (noSourceEl) noSourceEl.style.display = 'flex';
++        showControls();
++        return;
++      }
+       setLoadingState(true, 'Connecting to stream server...');
+       setTimeout(() => {
++        if (!playerEl.isConnected || extractGaveUp) return;
+         extractAndPlay();
+       }, 2000);
+     }
+@@ -2231,6 +2263,20 @@ export function createCustomPlayer({
+     extractAndPlay();
+   });
+ 
++  if (noSourceRetry) {
++    noSourceRetry.addEventListener('click', (e) => {
++      e.stopPropagation();
++      extractFailCount = 0;
++      extractAndPlay();
++    });
++  }
++  if (noSourceBack) {
++    noSourceBack.addEventListener('click', (e) => {
++      e.stopPropagation();
++      if (closePlayerBtn) closePlayerBtn.click();
++    });
++  }
++
+   extractAndPlay();
+ 
+   function handleKeyDown(e) {
+diff --git a/src/main.js b/src/main.js
+index 9c7b51f..35f0775 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -169,7 +169,8 @@ registerSW({
+   }
+ });
+ 
+-import { registerRoute, initRouter, navigate } from './utils/router.js';
++import { registerRoute, initRouter, navigate, setNotFoundHandler } from './utils/router.js';
++import { renderNotFound } from './pages/not-found.js';
+ import { renderHome } from './pages/home.js';
+ import { renderDetail } from './pages/detail.js';
+ import { renderSearch } from './pages/search.js';
+@@ -236,6 +237,11 @@ function createAppShell() {
+   const searchBtn = document.getElementById('nav-search-btn');
+   if (searchBtn) {
+     searchBtn.addEventListener('click', () => {
++      if ((window.location.pathname || '/') === '/search') {
++        const input = document.getElementById('search-input');
++        if (input) { input.focus(); input.select(); }
++        return;
++      }
+       navigate('/search');
+     });
+   }
+@@ -259,6 +265,7 @@ registerRoute('/upcoming', renderUpcoming);
+ registerRoute('/downloads', renderDownloads);
+ registerRoute('/search', renderSearch);
+ registerRoute('/detail/:type/:id', renderDetail);
++setNotFoundHandler(renderNotFound);
+ 
+ // ── Initialize ─────────────────────────────────────────────────
+ function initApp() {
+diff --git a/src/pages/detail.js b/src/pages/detail.js
+index cfa9b9e..e249d38 100644
+--- a/src/pages/detail.js
++++ b/src/pages/detail.js
+@@ -30,7 +30,7 @@ export async function renderDetail(container, params) {
+ 
+     setPageMeta(
+       `${title} (${year}) — Watch Free ${isTv ? 'Series' : 'Movie'} Online | SPYTube`,
+-      `Watch ${title} (${year}) in 4K UHD & HD on SPYTube. ${data.overview ? data.overview.slice(0, 140) + '…' : ''}`,
++      `Watch ${title} (${year}) in HD on SPYTube. ${data.overview ? data.overview.slice(0, 140) + '…' : ''}`,
+       `/detail/${type}/${id}`
+     );
+ 
+@@ -434,7 +434,6 @@ export async function renderDetail(container, params) {
+     if (year) metaItems.push(`<span class="app-meta-item">${year}</span>`);
+     metaItems.push(`<span class="app-meta-tag">${mediaTypeLabel}</span>`);
+     if (runtimeStr) metaItems.push(`<span class="app-meta-item">${runtimeStr}</span>`);
+-    metaItems.push(`<span class="app-meta-tag">4K</span>`);
+ 
+     const heroMeta = el('div', 'detail-hero-overlay-meta');
+     if (titleLogo && titleLogo.file_path) {
+@@ -451,6 +450,29 @@ export async function renderDetail(container, params) {
+     heroStage.appendChild(heroMeta);
+     container.appendChild(heroStage);
+ 
++    // 4K badge: only when a real 4K source exists for this title
++    (async () => {
++      try {
++        const qp = new URLSearchParams({ tmdbId: String(id), type: isTv ? 'tv' : 'movie', title: title, lang: 'hi' });
++        if (isTv) { qp.set('season', String(currentSeason)); qp.set('episode', String(currentEpisode)); }
++        const key = qp.toString();
++        window.__spytubeDownloadsCache = window.__spytubeDownloadsCache || {};
++        let links = window.__spytubeDownloadsCache[key];
++        if (!Array.isArray(links) || !links.length) {
++          const res = await fetch(`/api/downloads?${key}`);
++          if (!res.ok) return;
++          const json = await res.json();
++          links = Array.isArray(json.downloads) ? json.downloads : [];
++          if (links.length) window.__spytubeDownloadsCache[key] = links;
++        }
++        const has4k = links.some(l => String(l.quality || '').toUpperCase() === '4K' || Number(l.height) >= 2160);
++        const metaRow = heroMeta.querySelector('.app-detail-meta');
++        if (has4k && metaRow && !metaRow.querySelector('.app-meta-4k')) {
++          metaRow.insertAdjacentHTML('beforeend', '<span class="app-meta-dot">·</span><span class="app-meta-tag app-meta-4k">4K</span>');
++        }
++      } catch (e) { /* badge is optional */ }
++    })();
++
+     // ── Detail Content Body ─────────────────────────────────────
+     const info = el('div', 'detail-info app-detail-body');
+ 
+diff --git a/src/pages/not-found.js b/src/pages/not-found.js
+new file mode 100644
+index 0000000..e252621
+--- /dev/null
++++ b/src/pages/not-found.js
+@@ -0,0 +1,14 @@
++/**
++ * SPYTube PWA — 404 page
++ */
++export function renderNotFound(container) {
++  container.classList.add('not-found-page');
++  container.innerHTML = `
++    <div class="not-found-box">
++      <div class="not-found-code">404</div>
++      <div class="not-found-title">Page not found</div>
++      <div class="not-found-text">That page doesn't exist or was moved.</div>
++      <a class="not-found-btn" href="/">Go to Home</a>
++    </div>
++  `;
++}
+diff --git a/src/pages/search.js b/src/pages/search.js
+index f780771..bc1032f 100644
+--- a/src/pages/search.js
++++ b/src/pages/search.js
+@@ -7,6 +7,10 @@ import { el } from '../utils/dom.js';
+ import { formatRating, formatYear, debounce } from '../utils/format.js';
+ import { navigate } from '../utils/router.js';
+ 
++function esc(s) {
++  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
++}
++
+ export async function renderSearch(container, params) {
+   container.classList.add('search-page');
+   const query = params.q || '';
+@@ -14,7 +18,7 @@ export async function renderSearch(container, params) {
+   container.innerHTML = `
+     <div class="search-container container">
+       <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+-      <input class="search-input" id="search-input" type="text" placeholder="Search movies, TV shows, anime..." value="${query}" autofocus>
++      <input class="search-input" id="search-input" type="text" placeholder="Search movies, TV shows, anime..." value="${esc(query)}" autofocus>
+     </div>
+     <div id="search-results" class="search-results container"></div>
+   `;
+@@ -43,11 +47,11 @@ async function doSearch(query, container) {
+     const data = await tmdb.searchMulti(query);
+     const items = (data.results || []).filter(r => r.media_type !== 'person');
+     if (!items.length) {
+-      container.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></div><div class="empty-state-text">No results for "${query}"</div></div>`;
++      container.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></div><div class="empty-state-text">No results for "${esc(query)}"</div></div>`;
+       return;
+     }
+ 
+-    container.innerHTML = `<div class="search-results-info">${data.total_results} results for "${query}"</div>`;
++    container.innerHTML = `<div class="search-results-info">${data.total_results} results for "${esc(query)}"</div>`;
+     const grid = el('div', 'media-grid');
+     items.forEach(item => {
+       const card = el('div', 'media-card');
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 737e1a5..115ba21 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -2722,3 +2722,56 @@
+ @media (max-width: 420px) {
+   .custom-player-action-item { padding: 8px 11px; gap: 5px; font-size: 0.76rem; }
+ }
++
++/* ── No-source state (stream extraction found nothing) ───────── */
++.custom-player-nosource {
++  position: absolute;
++  inset: 0;
++  z-index: 12;
++  display: none;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  padding: 24px;
++  text-align: center;
++  background: rgba(0, 0, 0, 0.55);
++}
++.custom-player-nosource-title { color: #fff; font-weight: 700; font-size: 1.15rem; }
++.custom-player-nosource-text { color: rgba(255,255,255,0.72); font-size: 0.88rem; max-width: 320px; margin-bottom: 10px; }
++.custom-player-nosource-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
++.custom-player-nosource-retry,
++.custom-player-nosource-back {
++  border: none; border-radius: 999px; padding: 10px 22px; font-weight: 600; font-size: 0.9rem; cursor: pointer; color: #fff;
++}
++.custom-player-nosource-retry { background: #E50914; }
++.custom-player-nosource-back { background: rgba(255,255,255,0.16); }
++.custom-player-nosource-retry:hover, .custom-player-nosource-back:hover { filter: brightness(1.15); }
++
++/* ── Player bottom bar: fit on phones ────────────────────────── */
++@media (max-width: 520px) {
++  /* Fullscreen already lives in the top bar */
++  .custom-player-actions-bar .btn-fullscreen { display: none; }
++  /* Icon-only for Fit and Next Episode */
++  .custom-player-actions-bar .btn-resize .action-label,
++  .custom-player-actions-bar .btn-next-ep .action-label { display: none; }
++  /* Short label for Audio & Subtitles */
++  .custom-player-actions-bar .btn-subs .action-label { font-size: 0; }
++  .custom-player-actions-bar .btn-subs .action-label::after { content: 'Audio'; font-size: 0.76rem; }
++  .custom-player-actions-bar .btn-quality .action-label { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
++  .custom-player-actions-bar { gap: 2px; }
++  .custom-player-action-item { padding: 8px 9px; }
++  /* Everything fits, so drop the fade mask that cut off the last button */
++  .custom-player-actions-scroll { -webkit-mask-image: none; mask-image: none; }
++}
++/* Player title: let it shrink with an ellipsis instead of being squeezed out by the status text */
++.custom-player-title-wrap { min-width: 0; }
++.custom-player-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++
++/* ── 404 page ────────────────────────────────────────────────── */
++.not-found-page { display: flex; align-items: center; justify-content: center; min-height: 70vh; padding: 24px; }
++.not-found-box { text-align: center; max-width: 360px; }
++.not-found-code { font-size: 4rem; font-weight: 800; color: #E50914; line-height: 1; }
++.not-found-title { font-size: 1.3rem; font-weight: 700; margin: 10px 0 6px; color: #fff; }
++.not-found-text { color: rgba(255,255,255,0.65); margin-bottom: 18px; font-size: 0.95rem; }
++.not-found-btn { display: inline-block; background: #E50914; color: #fff; padding: 10px 24px; border-radius: 999px; font-weight: 600; text-decoration: none; }
+diff --git a/src/utils/router.js b/src/utils/router.js
+index 3b4894a..9fc0ac7 100644
+--- a/src/utils/router.js
++++ b/src/utils/router.js
+@@ -43,6 +43,18 @@ export function registerRoute(path, handler) {
+   routes[path] = handler;
+ }
+ 
++let notFoundHandler = null;
++export function setNotFoundHandler(handler) {
++  notFoundHandler = handler;
++}
++
++function setRobots(content) {
++  let m = document.querySelector('meta[name="robots"]');
++  if (!content) { if (m) m.remove(); return; }
++  if (!m) { m = document.createElement('meta'); m.name = 'robots'; document.head.appendChild(m); }
++  m.content = content;
++}
++
+ export function navigate(path) {
+   if (path === getCurrentPath()) return;
+   history.pushState({ route: path }, '', path);
+@@ -92,19 +104,28 @@ function parsePath() {
+ }
+ 
+ async function handleRoute() {
+-  const matched = parsePath();
+-  if (!matched) {
+-    // Unknown path → home
+-    history.replaceState({ route: '/' }, '', '/');
+-    navigate('/');
+-    return;
++  // /app is an alias for the home screen
++  if (window.location.pathname === '/app' || window.location.pathname === '/app/') {
++    history.replaceState({ route: '/' }, '', '/' + window.location.search);
++  }
++  let matched = parsePath();
++  const isNotFound = !matched;
++  if (isNotFound) {
++    // Unknown path → real "page not found" screen (no silent redirect, no blank page)
++    matched = {
++      handler: notFoundHandler || ((c) => { c.innerHTML = '<div class="empty-state"><div class="empty-state-text">Page not found</div></div>'; }),
++      params: {},
++      path: '/404'
++    };
+   }
++  setRobots(isNotFound ? 'noindex' : null);
+ 
+   currentRoute = matched.path;
+ 
+   // Set SEO meta from route table (detail pages override after fetching)
+   const meta = ROUTE_META[currentRoute];
+   if (meta) setPageMeta(meta.title, meta.desc, currentRoute);
++  if (isNotFound) setPageMeta('Page not found | SPYTube', 'This page does not exist on SPYTube.', null);
+ 
+   if (currentRoute === '/') {
+     document.body.classList.add('is-home');
+diff --git a/vite.config.js b/vite.config.js
+index 449600b..b66b6b8 100644
+--- a/vite.config.js
++++ b/vite.config.js
+@@ -41,7 +41,7 @@ export default defineConfig({
+         cleanupOutdatedCaches: true,
+         runtimeCaching: [
+           {
+-            urlPattern: /^https:\/\/api\.tmdb\.org\/.*/i,
++            urlPattern: /\/api\/tmdb\/.*/i,
+             handler: 'StaleWhileRevalidate',
+             options: { cacheName: 'tmdb-api', expiration: { maxEntries: 200, maxAgeSeconds: 3600 } }
+           },

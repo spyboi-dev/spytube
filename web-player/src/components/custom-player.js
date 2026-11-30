@@ -17,7 +17,7 @@ import Hls from 'hls.js';
 import { getPosition, savePosition } from '../store/resume.js';
 
 function formatTime(seconds) {
-  if (isNaN(seconds) || seconds <= 0) return '0:00';
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
   const total = Math.floor(seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
@@ -163,6 +163,16 @@ export function createCustomPlayer({
         <button class="custom-player-retry-btn">Retry Now</button>
       </div>
 
+      <!-- No-source state: shown when stream extraction keeps finding nothing -->
+      <div class="custom-player-nosource" style="display:none">
+        <div class="custom-player-nosource-title">No video found</div>
+        <div class="custom-player-nosource-text">We could not find a stream for this title right now.</div>
+        <div class="custom-player-nosource-actions">
+          <button class="custom-player-nosource-retry" type="button">Try again</button>
+          <button class="custom-player-nosource-back" type="button">Go back</button>
+        </div>
+      </div>
+
       <!-- Main Controls Overlay (Hidden when locked or auto-hidden) -->
       <div class="custom-player-overlay">
         <!-- Top Bar -->
@@ -294,6 +304,11 @@ export function createCustomPlayer({
   const errorWrap = playerEl.querySelector('.custom-player-error-wrap');
   const errorText = playerEl.querySelector('.custom-player-error-text');
   const retryBtn = playerEl.querySelector('.custom-player-retry-btn');
+  const noSourceEl = playerEl.querySelector('.custom-player-nosource');
+  const noSourceRetry = playerEl.querySelector('.custom-player-nosource-retry');
+  const noSourceBack = playerEl.querySelector('.custom-player-nosource-back');
+  let extractFailCount = 0;
+  let extractGaveUp = false;
   const subtitleDisplay = playerEl.querySelector('.custom-player-subtitle-display');
   const ratingBadge = playerEl.querySelector('.custom-player-rating-badge');
   const unlockPill = playerEl.querySelector('.custom-player-unlock-pill');
@@ -532,7 +547,7 @@ export function createCustomPlayer({
 
   // Trigger Netflix 10s Seek with cumulative seconds & 360° icon rotation (matching PlayerActivity.kt lines 1051-1081)
   function triggerSeek(isForward, fromDoubleTap = false) {
-    if (!video.duration) return;
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
     const delta = isForward ? 10 : -10;
     video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
 
@@ -697,8 +712,9 @@ export function createCustomPlayer({
   });
 
   function updateTimeLabel() {
-    if (!video.duration || isNaN(video.duration)) {
-      timeDisplay.textContent = '0:00';
+    if (!Number.isFinite(video.duration) || video.duration <= 0) {
+      // Unknown length (live/MSE stream): show elapsed time instead of Infinity
+      timeDisplay.textContent = formatTime(video.currentTime);
       return;
     }
     if (showRemainingTime) {
@@ -711,7 +727,7 @@ export function createCustomPlayer({
 
   // ── Scrubber & Time Updates ─────────────────────────────────
   video.addEventListener('timeupdate', () => {
-    if (!isDraggingScrubber && video.duration) {
+    if (!isDraggingScrubber && Number.isFinite(video.duration) && video.duration > 0) {
       const pct = (video.currentTime / video.duration) * 100;
       scrubberPlayed.style.width = `${pct}%`;
       scrubberThumb.style.left = `${pct}%`;
@@ -723,7 +739,7 @@ export function createCustomPlayer({
   });
 
   video.addEventListener('progress', () => {
-    if (video.duration && video.buffered.length > 0) {
+    if (Number.isFinite(video.duration) && video.duration > 0 && video.buffered.length > 0) {
       const bufferedEnd = video.buffered.end(video.buffered.length - 1);
       const pct = (bufferedEnd / video.duration) * 100;
       scrubberBuffered.style.width = `${pct}%`;
@@ -734,7 +750,7 @@ export function createCustomPlayer({
     const rect = scrubberContainer.getBoundingClientRect();
     const clientX = e.touches ? e.touches[0].clientX : e.clientX;
     const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    if (video.duration) {
+    if (Number.isFinite(video.duration) && video.duration > 0) {
       video.currentTime = pos * video.duration;
       scrubberPlayed.style.width = `${pos * 100}%`;
       scrubberThumb.style.left = `${pos * 100}%`;
@@ -2132,6 +2148,8 @@ export function createCustomPlayer({
   async function extractAndPlay() {
     setLoadingState(true, 'Extracting streams & subtitles...');
     errorWrap.style.display = 'none';
+    if (noSourceEl) noSourceEl.style.display = 'none';
+    extractGaveUp = false;
 
     try {
       const params = new URLSearchParams({
@@ -2215,12 +2233,26 @@ export function createCustomPlayer({
       activeQuality = 'Auto';
       setQualityButtonLabel('Quality');
 
+      extractFailCount = 0;
       currentSourceIndex = 0;
       loadSource(allSources[0]);
     } catch (err) {
       console.error('Stream extraction failed:', err);
+      // Player was closed while extracting: stop the retry loop
+      if (!playerEl.isConnected) return;
+      extractFailCount++;
+      if (extractFailCount >= 3) {
+        // Give up and tell the user instead of spinning forever
+        extractGaveUp = true;
+        setLoadingState(false, '');
+        playBtn.style.display = 'none';
+        if (noSourceEl) noSourceEl.style.display = 'flex';
+        showControls();
+        return;
+      }
       setLoadingState(true, 'Connecting to stream server...');
       setTimeout(() => {
+        if (!playerEl.isConnected || extractGaveUp) return;
         extractAndPlay();
       }, 2000);
     }
@@ -2230,6 +2262,20 @@ export function createCustomPlayer({
     e.stopPropagation();
     extractAndPlay();
   });
+
+  if (noSourceRetry) {
+    noSourceRetry.addEventListener('click', (e) => {
+      e.stopPropagation();
+      extractFailCount = 0;
+      extractAndPlay();
+    });
+  }
+  if (noSourceBack) {
+    noSourceBack.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (closePlayerBtn) closePlayerBtn.click();
+    });
+  }
 
   extractAndPlay();
 

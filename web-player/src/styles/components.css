@@ -2722,3 +2722,56 @@
 @media (max-width: 420px) {
   .custom-player-action-item { padding: 8px 11px; gap: 5px; font-size: 0.76rem; }
 }
+
+/* ── No-source state (stream extraction found nothing) ───────── */
+.custom-player-nosource {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.custom-player-nosource-title { color: #fff; font-weight: 700; font-size: 1.15rem; }
+.custom-player-nosource-text { color: rgba(255,255,255,0.72); font-size: 0.88rem; max-width: 320px; margin-bottom: 10px; }
+.custom-player-nosource-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.custom-player-nosource-retry,
+.custom-player-nosource-back {
+  border: none; border-radius: 999px; padding: 10px 22px; font-weight: 600; font-size: 0.9rem; cursor: pointer; color: #fff;
+}
+.custom-player-nosource-retry { background: #E50914; }
+.custom-player-nosource-back { background: rgba(255,255,255,0.16); }
+.custom-player-nosource-retry:hover, .custom-player-nosource-back:hover { filter: brightness(1.15); }
+
+/* ── Player bottom bar: fit on phones ────────────────────────── */
+@media (max-width: 520px) {
+  /* Fullscreen already lives in the top bar */
+  .custom-player-actions-bar .btn-fullscreen { display: none; }
+  /* Icon-only for Fit and Next Episode */
+  .custom-player-actions-bar .btn-resize .action-label,
+  .custom-player-actions-bar .btn-next-ep .action-label { display: none; }
+  /* Short label for Audio & Subtitles */
+  .custom-player-actions-bar .btn-subs .action-label { font-size: 0; }
+  .custom-player-actions-bar .btn-subs .action-label::after { content: 'Audio'; font-size: 0.76rem; }
+  .custom-player-actions-bar .btn-quality .action-label { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+  .custom-player-actions-bar { gap: 2px; }
+  .custom-player-action-item { padding: 8px 9px; }
+  /* Everything fits, so drop the fade mask that cut off the last button */
+  .custom-player-actions-scroll { -webkit-mask-image: none; mask-image: none; }
+}
+/* Player title: let it shrink with an ellipsis instead of being squeezed out by the status text */
+.custom-player-title-wrap { min-width: 0; }
+.custom-player-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 404 page ────────────────────────────────────────────────── */
+.not-found-page { display: flex; align-items: center; justify-content: center; min-height: 70vh; padding: 24px; }
+.not-found-box { text-align: center; max-width: 360px; }
+.not-found-code { font-size: 4rem; font-weight: 800; color: #E50914; line-height: 1; }
+.not-found-title { font-size: 1.3rem; font-weight: 700; margin: 10px 0 6px; color: #fff; }
+.not-found-text { color: rgba(255,255,255,0.65); margin-bottom: 18px; font-size: 0.95rem; }
+.not-found-btn { display: inline-block; background: #E50914; color: #fff; padding: 10px 24px; border-radius: 999px; font-weight: 600; text-decoration: none; }
