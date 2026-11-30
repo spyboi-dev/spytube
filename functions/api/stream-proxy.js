@@ -219,14 +219,15 @@ export async function onRequest(context) {
     });
   }
 
-  // CAP FIX: for plain video files on direct cloud storage (signed R2 / GCS URLs, no Referer needed),
+  // CAP FIX (skipped when cors=1: the web player reads these via fetch(), and storage hosts send no CORS headers): for plain video files on direct cloud storage (signed R2 / GCS URLs, no Referer needed),
   // hand the browser / download manager the file URL itself. Every range chunk then goes straight to
   // storage and no longer counts as a Pages Function request. HLS playlists still go through the proxy
   // below because their segment URLs must be rewritten.
   if (
     (request.method === 'GET' || request.method === 'HEAD') &&
     /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(targetUrl) &&
-    !/\.m3u8(\?|$)/i.test(targetUrl)
+    !/\.m3u8(\?|$)/i.test(targetUrl) &&
+    !url.searchParams.get('cors')
   ) {
     return new Response(null, {
       status: 302,
