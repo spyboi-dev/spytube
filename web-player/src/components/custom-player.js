@@ -1773,6 +1773,7 @@ export function createCustomPlayer({
 
     if (isHls && Hls.isSupported()) {
       hls = new Hls({
+        ...(window.__spyProxyRouter && Hls.DefaultConfig && Hls.DefaultConfig.loader ? { loader: window.__spyProxyRouter.wrapLoader(Hls.DefaultConfig.loader) } : {}),
         enableWorker: true,
         lowLatencyMode: true,
         backBufferLength: 90,

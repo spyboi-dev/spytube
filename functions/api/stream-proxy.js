@@ -162,6 +162,134 @@ async function resolveHubCloudRaw(inputUrl) {
   }
 }
 
+// ---- REQUEST-COUNT FIX (HLS segment merging) ------------------------------------------------
+// Cloudflare's free plan counts every /api/stream-proxy call as one Pages Function request.
+// An HLS movie is hundreds of small .ts segments, so one viewer used to cost ~1 request per 4-6 s
+// of video (about 95% of all Function requests on 2026-12-01). For finished (VOD) playlists we now
+// glue several consecutive segments into one proxied URL: the player asks for one "big segment",
+// and the function streams the real segments back to back (MPEG-TS can simply be concatenated).
+const MERGE_ENABLED = true;
+const MERGE_TARGET_SECONDS = 24; // stop growing a group once it is this long
+const MERGE_MAX_SEGMENTS = 6;    // hard cap per group (also keeps URLs short)
+
+function isCloudOrigin(u) {
+  return /cloudflarestorage\.com|\.r2\.dev|storage\.googleapis\.com|video-downloads\.googleusercontent\.com/i.test(u);
+}
+
+function upstreamHeaders(targetUrl, referer) {
+  const h = { 'User-Agent': USER_AGENT };
+  if (!isCloudOrigin(targetUrl)) {
+    h['Referer'] = referer;
+    try { h['Origin'] = new URL(referer).origin; } catch {}
+  }
+  return h;
+}
+
+// Returns the rewritten playlist text, or null when the playlist is not safe to merge
+// (live, encrypted, byte-range, unknown tags). The caller then uses the normal one-to-one rewrite.
+function mergeVodPlaylist(text, targetUrl, wrapProxy, wrapMulti) {
+  const lines = text.split(/\r?\n/);
+  if (!/^#EXT-X-ENDLIST/m.test(text)) return null;
+  if (!lines.some((l) => l.startsWith('#EXTINF'))) return null;
+  const head = [];
+  const segs = [];
+  let seenSeg = false;
+  let pendingDur = null;
+  let pendingDisc = false;
+  let maxDur = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      pendingDur = parseFloat(line.slice(8)) || 0;
+      seenSeg = true;
+      continue;
+    }
+    if (line.startsWith('#')) {
+      if (line.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE')) { head.push(line); continue; }
+      if (line.startsWith('#EXT-X-DISCONTINUITY')) { pendingDisc = true; continue; }
+      if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME') || line.startsWith('#EXT-X-BITRATE')) continue;
+      if (line.startsWith('#EXT-X-ENDLIST')) continue;
+      if (!seenSeg) {
+        if (line.startsWith('#EXT-X-TARGETDURATION')) continue; // recomputed below
+        if (/^#EXT-X-(KEY|SESSION-KEY)/.test(line) && !/METHOD=NONE/.test(line)) return null;
+        head.push(line);
+        continue;
+      }
+      return null; // any other tag between segments: do not risk it
+    }
+    if (pendingDur === null) return null;
+    segs.push({ dur: pendingDur, uri: line, disc: pendingDisc });
+    maxDur = Math.max(maxDur, pendingDur);
+    pendingDur = null;
+    pendingDisc = false;
+  }
+  if (!segs.length) return null;
+
+  const groups = [];
+  let cur = null;
+  for (const sg of segs) {
+    if (!cur || sg.disc || cur.items.length >= MERGE_MAX_SEGMENTS || cur.dur >= MERGE_TARGET_SECONDS) {
+      cur = { disc: sg.disc, dur: 0, items: [] };
+      groups.push(cur);
+    }
+    cur.items.push(sg.uri);
+    cur.dur += sg.dur;
+  }
+  const longest = Math.max(maxDur, ...groups.map((g) => g.dur));
+  const out = [];
+  for (const h of head) {
+    if (h.startsWith('#EXT-X-MAP')) out.push(h.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${wrapProxy(uri)}"`));
+    else out.push(h);
+  }
+  // keep the header order sane: #EXTM3U first, TARGETDURATION right after the version tag
+  const ti = out.findIndex((l) => l.startsWith('#EXT-X-MEDIA-SEQUENCE'));
+  const td = `#EXT-X-TARGETDURATION:${Math.ceil(longest)}`;
+  if (ti >= 0) out.splice(ti, 0, td); else out.push(td);
+  for (const g of groups) {
+    if (g.disc) out.push('#EXT-X-DISCONTINUITY');
+    out.push(`#EXTINF:${g.dur.toFixed(3)},`);
+    out.push(g.items.length === 1 ? wrapProxy(g.items[0]) : wrapMulti(g.items));
+  }
+  out.push('#EXT-X-ENDLIST');
+  return out.join('\n');
+}
+
+// Stream several upstream segments back to back as one response.
+async function concatSegments(context, targetUrls, referer, extraHeaders) {
+  const urls = targetUrls.slice(0, 12);
+  const first = await fetch(urls[0], { headers: upstreamHeaders(urls[0], referer) });
+  if (!first.ok || !first.body) {
+    return new Response(JSON.stringify({ error: 'upstream ' + first.status }), {
+      status: first.status === 404 ? 404 : 502,
+      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+    });
+  }
+  const rest = urls.slice(1).map((u) => fetch(u, { headers: upstreamHeaders(u, referer) }).catch(() => null));
+  const { readable, writable } = new TransformStream();
+  const job = (async () => {
+    try {
+      await first.body.pipeTo(writable, { preventClose: true });
+      for (const p of rest) {
+        const r = await p;
+        if (!r || !r.ok || !r.body) throw new Error('segment fetch failed');
+        await r.body.pipeTo(writable, { preventClose: true });
+      }
+      await writable.getWriter().close();
+    } catch (e) {
+      try { await writable.abort(e); } catch (_) {}
+    }
+  })();
+  if (context && typeof context.waitUntil === 'function') context.waitUntil(job);
+  const headers = new Headers(extraHeaders || {});
+  headers.set('Content-Type', 'video/mp2t');
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+  headers.set('Cache-Control', 'public, max-age=3600');
+  return new Response(readable, { status: 200, headers });
+}
+// ----------------------------------------------------------------------------------------------
+
 export async function onRequest(context) {
   const { request } = context;
   const url = new URL(request.url);
@@ -185,6 +313,15 @@ export async function onRequest(context) {
         'Access-Control-Max-Age': '86400'
       }
     });
+  }
+
+  // Merged HLS segments: several url= params, one response (see mergeVodPlaylist above)
+  const multiUrls = url.searchParams.getAll('url');
+  if (multiUrls.length > 1) {
+    if (request.method !== 'GET') {
+      return new Response(null, { status: 405, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
+    return concatSegments(context, multiUrls, referer);
   }
 
   // On-the-fly HubCloud / GreenMotors / HubCdn resolution if targetUrl is a landing page
@@ -278,11 +415,30 @@ export async function onRequest(context) {
         const wrapProxy = (rawUri) => {
           try {
             const abs = new URL(rawUri, targetUrl).toString();
-            return `${proxyOrigin}/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}`;
+            return `${proxyOrigin}/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}${url.searchParams.get('nomerge') ? '&nomerge=1' : ''}`;
           } catch {
             return rawUri;
           }
         };
+        const nomerge = url.searchParams.get('nomerge');
+        const wrapMulti = (uris) => {
+          const parts = uris.map((u) => {
+            try { return `url=${encodeURIComponent(new URL(u, targetUrl).toString())}`; } catch { return null; }
+          });
+          if (parts.some((x) => !x)) return wrapProxy(uris[0]);
+          return `${proxyOrigin}/api/stream-proxy?${parts.join('&')}&ref=${encodeURIComponent(referer)}`;
+        };
+        const merged = (MERGE_ENABLED && !nomerge) ? mergeVodPlaylist(text, targetUrl, wrapProxy, wrapMulti) : null;
+        if (merged) {
+          responseHeaders.set('content-type', 'application/vnd.apple.mpegurl; charset=utf-8');
+          responseHeaders.delete('content-length');
+          responseHeaders.delete('content-encoding');
+          return new Response(merged, {
+            status: upstreamRes.status,
+            statusText: upstreamRes.statusText,
+            headers: responseHeaders
+          });
+        }
         const rewritten = text
           .split(/\r?\n/)
           .map((line) => {
