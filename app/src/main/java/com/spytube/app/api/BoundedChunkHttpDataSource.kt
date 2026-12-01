@@ -187,7 +187,7 @@ class BoundedChunkHttpDataSource private constructor(
         }
 
         val propsSnapshot = buildRequestPropertiesSnapshot(dataSpec)
-        val rangeEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, useBoundedMode)
+        val rangeEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, useBoundedMode, initialUrl)
         var openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, rangeEnd)
         if (openResult.requiresBounded) {
             useBoundedMode = true
@@ -201,8 +201,16 @@ class BoundedChunkHttpDataSource private constructor(
             if (initialHost.isNotEmpty()) {
                 boundedHostCache[initialHost] = true
             }
-            val boundedEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, bounded = true)
+            val boundedEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, bounded = true, url = initialUrl)
             openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, boundedEnd)
+        }
+
+        // Large-slice safety net: if a big slice is refused, pin this host to 4 MB slices and retry once.
+        if (useBoundedMode && isRetryableSliceFailure(openResult.code) && isLargeSliceFor(initialUrl)) {
+            openResult.closeQuietly()
+            markHostSmall(initialUrl)
+            val smallEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, bounded = true, url = initialUrl)
+            openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, smallEnd)
         }
 
         val response = openResult.response
@@ -343,7 +351,7 @@ class BoundedChunkHttpDataSource private constructor(
 
         val sliceUrl = resolvedUri?.toString()?.let { PlaybackSourcePolicy.sanitizeStreamUrl(it) }
             ?: PlaybackSourcePolicy.sanitizeStreamUrl(spec.uri.toString())
-        val nextEnd = computeSliceEnd(currentPos, logicalBytesRemaining, knownTotalLength, bounded = true)
+        val nextEnd = computeSliceEnd(currentPos, logicalBytesRemaining, knownTotalLength, bounded = true, url = sliceUrl)
         if (nextEnd != null && nextEnd < currentPos) {
             return false
         }
@@ -372,6 +380,13 @@ class BoundedChunkHttpDataSource private constructor(
         }
         if (res.requiresBounded) {
             useBoundedMode = true
+        }
+
+        if (isRetryableSliceFailure(res.code) && isLargeSliceFor(sliceUrl)) {
+            res.closeQuietly()
+            markHostSmall(sliceUrl)
+            val smallEnd = computeSliceEnd(currentPos, logicalBytesRemaining, knownTotalLength, bounded = true, url = sliceUrl)
+            res = tryOpenSliceWithRedirect(propsSnapshot, spec, sliceUrl, currentPos, smallEnd)
         }
 
         val code = res.code
@@ -525,7 +540,7 @@ class BoundedChunkHttpDataSource private constructor(
         } else {
             C.LENGTH_UNSET.toLong()
         }
-        val nextEnd = computeSliceEnd(nextStart, remainingAfterCurrent, knownTotalLength, bounded = true)
+        val nextEnd = computeSliceEnd(nextStart, remainingAfterCurrent, knownTotalLength, bounded = true, url = sliceUrl)
         if (nextEnd != null && nextEnd < nextStart) return
 
         cancelPendingPrefetchQuietly()
@@ -649,16 +664,43 @@ class BoundedChunkHttpDataSource private constructor(
         )
     }
 
+    /**
+     * Slice size for [url]'s host: [PlaybackTuning.FAST_SLICES_ENABLED] uses large slices, but a host
+     * that ever rejected a large slice (403 / 429 / 5xx) is pinned to the original small slices for
+     * the rest of the app session.
+     */
+    private fun effectiveChunkSize(url: String): Long {
+        if (!PlaybackTuning.FAST_SLICES_ENABLED) return chunkSizeBytes
+        val host = try { Uri.parse(url).host?.lowercase(Locale.ROOT).orEmpty() } catch (_: Exception) { "" }
+        return if (host.isNotEmpty() && SMALL_SLICE_HOSTS.containsKey(host)) {
+            SAFE_CHUNK_SIZE_BYTES
+        } else {
+            maxOf(chunkSizeBytes, PlaybackTuning.FAST_SLICE_BYTES)
+        }
+    }
+
+    private fun isLargeSliceFor(url: String): Boolean =
+        PlaybackTuning.FAST_SLICES_ENABLED && effectiveChunkSize(url) > SAFE_CHUNK_SIZE_BYTES
+
+    private fun markHostSmall(url: String) {
+        val host = try { Uri.parse(url).host?.lowercase(Locale.ROOT).orEmpty() } catch (_: Exception) { "" }
+        if (host.isNotEmpty()) SMALL_SLICE_HOSTS[host] = true
+        Log.w(TAG, "Large slice rejected by $host; falling back to ${SAFE_CHUNK_SIZE_BYTES / 1024 / 1024} MB slices")
+    }
+
+    private fun isRetryableSliceFailure(code: Int) = code == 403 || code == 429 || code in 500..599
+
     private fun computeSliceEnd(
         startPos: Long,
         requestedLength: Long,
         totalLength: Long,
-        bounded: Boolean
+        bounded: Boolean,
+        url: String = canonicalUrlKey
     ): Long? {
         if (!bounded) {
             return if (requestedLength != C.LENGTH_UNSET.toLong()) startPos + requestedLength - 1L else null
         }
-        var end = startPos + chunkSizeBytes - 1L
+        var end = startPos + effectiveChunkSize(url) - 1L
         if (requestedLength != C.LENGTH_UNSET.toLong()) {
             end = minOf(end, startPos + requestedLength - 1L)
         }
@@ -688,6 +730,10 @@ class BoundedChunkHttpDataSource private constructor(
         private const val TAG = "BoundedChunkDataSource"
         private const val MAX_REDIRECTS = 6
         const val DEFAULT_CHUNK_SIZE_BYTES = 4L * 1024L * 1024L // 4 MB slices (accepted with HTTP 206 by GDrive workers)
+        const val SAFE_CHUNK_SIZE_BYTES = DEFAULT_CHUNK_SIZE_BYTES
+
+        /** Hosts that rejected a large slice this session; they stay on small slices. */
+        private val SMALL_SLICE_HOSTS = ConcurrentHashMap<String, Boolean>()
 
         private val PREFETCH_THREAD_SEQ = AtomicInteger(1)
         private val PREFETCH_EXECUTOR: ExecutorService = Executors.newCachedThreadPool { r ->

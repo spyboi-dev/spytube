@@ -564,15 +564,23 @@ fun NetflixPlayerScreen(
     }
 
     val loadControl = remember {
-        DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                25_000,
-                60_000,
-                1_500,
-                4_000
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        if (com.spytube.app.api.PlaybackTuning.FAST_SLICES_ENABLED) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    com.spytube.app.api.PlaybackTuning.MIN_BUFFER_MS,
+                    com.spytube.app.api.PlaybackTuning.MAX_BUFFER_MS,
+                    1_500,
+                    4_000
+                )
+                .setTargetBufferBytes(com.spytube.app.api.PlaybackTuning.targetBufferBytes())
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(25_000, 60_000, 1_500, 4_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
     }
 
     val renderersFactory = remember {
