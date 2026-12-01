@@ -53,7 +53,6 @@
     try {
       var x = new XMLHttpRequest();
       x.open('GET', '/proxies.json', false);
-      x.timeout = 0;
       x.send();
       if (x.status === 200) { var c = JSON.parse(x.responseText); applyConfig(c); store(c); }
     } catch (e) {}

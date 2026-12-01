@@ -1,4 +1,7 @@
 {
-  "proxies": [],
+  "proxies": [
+    "https://spytube-proxy.spyboy-co.workers.dev",
+    "https://spytube-proxy.spyboi-co.workers.dev"
+  ],
   "sameOriginFallback": true
 }
