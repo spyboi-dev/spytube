@@ -40,24 +40,92 @@ build_debug:
       - app/build/outputs/apk/debug/app-debug.apk
     expire_in: 30 days
 
-build_release:
+# ---------------------------------------------------------------------------
+# Signed release. Runs ONLY for tags named v* (for example v1.8).
+#
+# Required CI/CD variables (Settings > CI/CD > Variables), all Masked + Protected,
+# and the tag pattern v* must be a Protected tag:
+#   SPYTUBE_KEYSTORE_B64      base64 of release.keystore (single line)
+#   SPYTUBE_KEYSTORE_PASSWORD keystore password
+#   SPYTUBE_KEY_ALIAS         key alias
+#   SPYTUBE_KEY_PASSWORD      key password
+# Optional:
+#   SPYTUBE_EXPECTED_SHA256   expected signing cert SHA-256 (hex, colons optional).
+#                             Defaults to the original v1.0 key from BUILD.md.
+# Nothing here prints secrets. The job fails before building if anything is missing,
+# if the tag does not match versionName in app/build.gradle, or if the built APK is not
+# signed by the expected certificate.
+# ---------------------------------------------------------------------------
+release_apk:
   stage: build
-  script:
-    - ./gradlew assembleRelease
-  artifacts:
-    name: "SPYTube-release-$CI_COMMIT_SHORT_SHA"
-    paths:
-      - app/build/outputs/apk/release/*.apk
-    expire_in: 90 days
+  needs: ["unit_tests"]
   rules:
-    - if: $CI_COMMIT_TAG
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+(\.[0-9]+)*$/
+  variables:
+    SPYTUBE_EXPECTED_SHA256_DEFAULT: "9a0789457f989363eac563df3bab944ccfe060de0a3fb6fcc155588591e40377"
+  script:
+    - |
+      set -eu
+      missing=""
+      for v in SPYTUBE_KEYSTORE_B64 SPYTUBE_KEYSTORE_PASSWORD SPYTUBE_KEY_ALIAS SPYTUBE_KEY_PASSWORD; do
+        eval "val=\${$v:-}"
+        if [ -z "$val" ]; then missing="$missing $v"; fi
+      done
+      if [ -n "$missing" ]; then
+        echo "ERROR: missing CI/CD variables:$missing"
+        echo "Create them as Masked + Protected variables and make sure tag $CI_COMMIT_TAG is a protected tag (pattern v*)."
+        exit 1
+      fi
+
+      VERSION="${CI_COMMIT_TAG#v}"
+      GRADLE_VERSION=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\(.*\)".*/\1/p' app/build.gradle | head -n1)
+      if [ "$VERSION" != "$GRADLE_VERSION" ]; then
+        echo "ERROR: tag $CI_COMMIT_TAG does not match versionName \"$GRADLE_VERSION\" in app/build.gradle. Bump build.gradle first, then tag again."
+        exit 1
+      fi
+
+      printf '%s' "$SPYTUBE_KEYSTORE_B64" | base64 -d > ci-release.keystore
+      trap 'rm -f ci-release.keystore' EXIT
+      if [ ! -s ci-release.keystore ]; then echo "ERROR: SPYTUBE_KEYSTORE_B64 did not decode to a keystore"; exit 1; fi
+
+      export SPYTUBE_KEYSTORE_FILE=ci-release.keystore
+      ./gradlew assembleRelease
+
+      APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+      cp "$APK" SPYTube.apk
+      APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+      "$APKSIGNER" verify --print-certs SPYTube.apk > cert.txt
+      ACTUAL=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' cert.txt | head -n1 | tr -d ':' | tr 'A-F' 'a-f')
+      WANT=$(printf '%s' "${SPYTUBE_EXPECTED_SHA256:-$SPYTUBE_EXPECTED_SHA256_DEFAULT}" | tr -d ': ' | tr 'A-F' 'a-f')
+      echo "Signing certificate SHA-256: $ACTUAL"
+      if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$WANT" ]; then
+        echo "ERROR: APK is not signed by the expected key (expected $WANT). Not publishing."
+        exit 1
+      fi
+
+      PKG_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/spytube/${VERSION}/SPYTube.apk"
+      HTTP=$(curl --http1.1 -sS -o upload.out -w '%{http_code}' --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file SPYTube.apk "$PKG_URL")
+      if [ "$HTTP" != "201" ] && [ "$HTTP" != "200" ]; then
+        echo "ERROR: package upload failed with HTTP $HTTP"
+        head -c 300 upload.out || true
+        exit 1
+      fi
+      echo "Uploaded: $PKG_URL"
+      echo "PKG_URL=$PKG_URL" > release.env
+  artifacts:
+    name: "SPYTube-release-$CI_COMMIT_TAG"
+    paths:
+      - SPYTube.apk
+    reports:
+      dotenv: release.env
+    expire_in: 90 days
 
 publish_release:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
+  needs: ["release_apk"]
   rules:
-    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+(\.[0-9]+)*$/
   script:
     - echo "Publishing GitLab release for $CI_COMMIT_TAG"
   release:
@@ -65,3 +133,7 @@ publish_release:
     description: "Release $CI_COMMIT_TAG for SPYTube."
     tag_name: "$CI_COMMIT_TAG"
     ref: "$CI_COMMIT_TAG"
+    assets:
+      links:
+        - name: "SPYTube.apk"
+          url: "$PKG_URL"
