@@ -526,101 +526,7 @@ object NxShaExtractor {
             )
             fastResult.copy(allSources = combinedSources, subtitles = combinedSubs)
         } else {
-            // Fallback to spytube.in API if direct extraction failed on user's ISP
-            fetchFromSpyTubeWebApi(tmdbId, type, season, episode)
-        }
-    }
-
-    private fun fetchFromSpyTubeWebApi(
-        tmdbId: String,
-        type: String,
-        season: Int?,
-        episode: Int?
-    ): StreamResult? {
-        return try {
-            val sb = StringBuilder("https://spytube.in/api/streams?tmdbId=$tmdbId&type=$type&lang=hi")
-            if (season != null) sb.append("&season=$season")
-            if (episode != null) sb.append("&episode=$episode")
-            val req = Request.Builder().url(sb.toString()).header("User-Agent", USER_AGENT).build()
-            val body = DohTunnel.client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                res.body?.string() ?: return null
-            }
-            val json = JsonParser.parseString(body).asJsonObject
-            if (!json.has("sources") || !json.get("sources").isJsonArray) return null
-            val arr = json.getAsJsonArray("sources")
-            val sources = mutableListOf<StreamSource>()
-            for (i in 0 until arr.size()) {
-                val obj = arr.get(i).asJsonObject
-                var url = obj.get("downloadUrl")?.asString ?: obj.get("url")?.asString ?: continue
-                if (url.startsWith("/")) url = "https://spytube.in$url"
-                val qRaw = obj.get("quality")?.asString ?: "1080p"
-                val sz = obj.get("size")?.asString?.trim().orEmpty()
-                val normQ = if (qRaw.contains("4K", ignoreCase = true) || qRaw.contains("2160")) "2160p (4K)" else qRaw
-                val isHls = obj.has("isHls") && obj.get("isHls").asBoolean
-                val q = if (!isHls && (sz.contains("GB", ignoreCase = true) || sz.contains("MB", ignoreCase = true)) && !normQ.contains("•")) {
-                    "$normQ • $sz"
-                } else {
-                    normQ
-                }
-                val lang = obj.get("language")?.asString ?: "Hindi"
-                val rawLabel = obj.get("rawLabel")?.asString ?: listOf(q, obj.get("format")?.asString ?: "", lang).filter { it.isNotBlank() }.joinToString(" ")
-                sources.add(StreamSource("web-$i", url, q, lang, rawLabel, isHls))
-            }
-            val dlSb = StringBuilder("https://spytube.in/api/downloads?tmdbId=$tmdbId&type=$type&lang=hi")
-            if (season != null) dlSb.append("&season=$season")
-            if (episode != null) dlSb.append("&episode=$episode")
-            try {
-                val dlReq = Request.Builder().url(dlSb.toString()).header("User-Agent", USER_AGENT).build()
-                val dlBody = DohTunnel.client.newCall(dlReq).execute().use { res ->
-                    if (res.isSuccessful) res.body?.string() else null
-                }
-                if (!dlBody.isNullOrBlank()) {
-                    val dlJson = JsonParser.parseString(dlBody).asJsonObject
-                    if (dlJson.has("downloads") && dlJson.get("downloads").isJsonArray) {
-                        val dlArr = dlJson.getAsJsonArray("downloads")
-                        for (i in 0 until dlArr.size()) {
-                            val d = dlArr.get(i).asJsonObject
-                            val dlUrl = d.get("downloadUrl")?.asString ?: continue
-                            val qRaw = d.get("quality")?.asString ?: "1080p"
-                            val sz = d.get("size")?.asString ?: ""
-                            val fmt = d.get("format")?.asString ?: "Hindi, English"
-                            val normQ = when {
-                                qRaw.contains("4k", ignoreCase = true) || qRaw.contains("2160") -> "2160p (4K)"
-                                qRaw.contains("1440") -> "1440p"
-                                qRaw.contains("1080") -> "1080p"
-                                qRaw.contains("720") -> "720p"
-                                qRaw.contains("480") -> "480p"
-                                else -> qRaw
-                            }
-                            val displayLabel = if (sz.isNotBlank() && (sz.contains("GB") || sz.contains("MB"))) "$normQ • $sz" else "$normQ (Direct)"
-                            sources.add(StreamSource("web-dl-$i", dlUrl, displayLabel, fmt, fmt, false))
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            if (sources.isEmpty()) return null
-            val mergedSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(sources)
-            val subs = mutableListOf<Subtitle>()
-            if (json.has("subtitles") && json.get("subtitles").isJsonArray) {
-                val sArr = json.getAsJsonArray("subtitles")
-                for (i in 0 until sArr.size()) {
-                    val sObj = sArr.get(i).asJsonObject
-                    val sUrl = sObj.get("url")?.asString ?: continue
-                    val sLang = sObj.get("lang")?.asString ?: "en"
-                    val sLabel = sObj.get("label")?.asString ?: sLang.uppercase()
-                    subs.add(Subtitle(sUrl, sLang, sLabel))
-                }
-            }
-            StreamResult(
-                primarySource = mergedSources.first(),
-                allSources = mergedSources,
-                headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "https://nxsha.space/"),
-                subtitles = subs
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Fallback to spytube.in/api/streams failed", e)
+            // No spytube.in fallback: playback uses only the on-device scrapers.
             null
         }
     }
@@ -946,7 +852,7 @@ object NxShaExtractor {
 
     /**
      * Fetches direct 4K/1080p/720p/480p download links for Android Download Manager via
-     * k4khdhub, moviesdrive, and hdhub4u-direct (plus spytube.in/api/downloads fallback).
+     * k4khdhub, moviesdrive, and hdhub4u-direct (on-device only, no spytube.in API).
      */
     suspend fun fetchDirectDownloadLinks(
         tmdbId: String,
@@ -965,48 +871,7 @@ object NxShaExtractor {
 
         val links = mutableListOf<HiCineDownloadLink>()
 
-        // 1. Fetch from spytube.in/api/downloads (same authoritative API the web app uses)
-        try {
-            val sb = StringBuilder("https://spytube.in/api/downloads?tmdbId=$tmdbId&type=$type&lang=hi")
-            if (season != null) sb.append("&season=$season")
-            if (episode != null) sb.append("&episode=$episode")
-            if (!title.isNullOrBlank()) sb.append("&title=${URLEncoder.encode(title, "UTF-8")}")
-            val req = Request.Builder().url(sb.toString()).header("User-Agent", USER_AGENT).build()
-            val body = DohTunnel.client.newCall(req).execute().use { res ->
-                if (res.isSuccessful) res.body?.string() else null
-            }
-            if (!body.isNullOrBlank()) {
-                val json = JsonParser.parseString(body).asJsonObject
-                if (json.has("downloads") && json.get("downloads").isJsonArray) {
-                    val arr = json.getAsJsonArray("downloads")
-                    for (i in 0 until arr.size()) {
-                        val d = arr.get(i).asJsonObject
-                        val dlUrl = d.get("downloadUrl")?.asString ?: d.get("directUrl")?.asString ?: continue
-                        val q = d.get("quality")?.asString ?: "1080p"
-                        val sz = d.get("size")?.asString ?: "Direct Download"
-                        val fmt = d.get("format")?.asString ?: d.get("description")?.asString ?: ""
-                        val lang = d.get("language")?.asString ?: ""
-                        val rawText = listOf(q, sz, fmt, lang).filter { it.isNotBlank() }.joinToString(" ")
-                        val parsed = parseDownloadInfo(rawText)
-                        links.add(
-                            HiCineDownloadLink(
-                                workerUrl = dlUrl,
-                                vcloudUrl = "",
-                                quality = q,
-                                size = sz,
-                                description = parsed.format,
-                                episodeNumber = episode,
-                                source = "SPYTube"
-                            )
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "spytube.in/api/downloads request failed: ${e.message}")
-        }
-
-        // 2. Query direct providers (k4khdhub, k4khdhub-direct, hdhub4u-direct) if empty or missing 4K
+        // Query direct on-device providers (k4khdhub, k4khdhub-direct, hdhub4u-direct) if empty or missing 4K
         val has4kInDownloads = links.any { it.quality.contains("4k", ignoreCase = true) || it.quality.contains("2160") }
         if (links.isEmpty() || !has4kInDownloads) {
             val providers = listOf("k4khdhub", "k4khdhub-direct", "hdhub4u-direct")
