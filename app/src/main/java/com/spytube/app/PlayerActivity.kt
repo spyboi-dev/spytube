@@ -871,7 +871,7 @@ fun NetflixPlayerScreen(
         isHls: Boolean,
         resumePosMs: Long? = null
     ) {
-        val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(sourceUrl)
+        val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(PlaybackSourcePolicy.unwrapStreamProxyUrl(sourceUrl))
         android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$cleanUrl, isHls=$isHls, subsCount=${subs.size}")
         isPlaybackReady = false
 

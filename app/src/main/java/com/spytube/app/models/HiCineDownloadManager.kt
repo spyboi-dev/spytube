@@ -162,7 +162,7 @@ object HiCineDownloadManager {
         episode: Int = 0,
         replaceDownloadId: Long? = null
     ): Long? {
-        val downloadUrl = link.workerUrl.replace(" ", "%20")
+        val downloadUrl = com.spytube.app.api.PlaybackSourcePolicy.unwrapStreamProxyUrl(link.workerUrl).replace(" ", "%20")
         if (downloadUrl.isBlank()) return null
 
         // Enqueue in Android DownloadManager

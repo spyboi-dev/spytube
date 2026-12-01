@@ -157,7 +157,9 @@ class BoundedChunkHttpDataSource private constructor(
         this.activeDataSpec = dataSpec
         transferInitializing(dataSpec)
 
-        val initialUrl = PlaybackSourcePolicy.sanitizeStreamUrl(dataSpec.uri.toString())
+        val initialUrl = PlaybackSourcePolicy.sanitizeStreamUrl(
+            PlaybackSourcePolicy.unwrapStreamProxyUrl(dataSpec.uri.toString())
+        )
         canonicalUrlKey = initialUrl
         currentPos = dataSpec.position.coerceAtLeast(0L)
         knownTotalLength = totalLengthCache[canonicalUrlKey] ?: C.LENGTH_UNSET.toLong()

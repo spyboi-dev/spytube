@@ -221,4 +221,29 @@ class PlaybackSourcePolicyTest {
         assertEquals("bytes=0-4194303", BoundedChunkHttpDataSource.buildRangeHeader(0L, 4194303L))
         assertEquals("bytes=1024-", BoundedChunkHttpDataSource.buildRangeHeader(1024L, null))
     }
+
+    @Test
+    fun unwrapStreamProxyUrl_unwrapsPlainCloudStorageFiles() {
+        val r2 = "https://b4d59c62522ca804dbeb6ad6c6715e3c.r2.cloudflarestorage.com/hub/file.mkv?X-Amz-Signature=abc&X-Amz-Expires=3600"
+        val enc = java.net.URLEncoder.encode(r2, "UTF-8")
+        assertEquals(r2, PlaybackSourcePolicy.unwrapStreamProxyUrl("https://spytube.in/api/stream-proxy?url=$enc&ref=https%3A%2F%2Fnxsha.space%2F"))
+        assertEquals(r2, PlaybackSourcePolicy.unwrapStreamProxyUrl("/api/stream-proxy?url=$enc"))
+    }
+
+    @Test
+    fun unwrapStreamProxyUrl_keepsProxyForEverythingElse() {
+        val r2 = java.net.URLEncoder.encode("https://x.r2.cloudflarestorage.com/a.mkv?sig=1", "UTF-8")
+        val hls = java.net.URLEncoder.encode("https://x.r2.dev/master.m3u8", "UTF-8")
+        val worker = java.net.URLEncoder.encode("https://a.workers.dev/file", "UTF-8")
+        val landing = java.net.URLEncoder.encode("https://greenmotors.club/file926", "UTF-8")
+        listOf(
+            "https://spytube.in/api/stream-proxy?url=$r2&cors=1",
+            "https://spytube.in/api/stream-proxy?url=$r2&resolve=1",
+            "https://spytube.in/api/stream-proxy?url=$hls",
+            "https://spytube.in/api/stream-proxy?url=$worker",
+            "https://spytube.in/api/stream-proxy?url=$landing&dl=1",
+            "https://evil.example/api/stream-proxy?url=$r2",
+            "https://s1.streamflixserver.site/movies/a.mkv"
+        ).forEach { assertEquals(it, PlaybackSourcePolicy.unwrapStreamProxyUrl(it)) }
+    }
 }

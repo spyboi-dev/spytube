@@ -62,6 +62,46 @@ object PlaybackSourcePolicy {
         return sb.toString()
     }
 
+    /**
+     * If [url] is a wrapper of the form `https://spytube.in/api/stream-proxy?url=<X>` (or the
+     * relative `/api/stream-proxy?url=<X>`) and X is a plain video file on direct cloud storage
+     * (signed R2 / GCS URL, no Referer needed, not HLS), returns X so the player talks to storage
+     * directly. This skips the proxy round trip (the server would only answer with a 302 to X) and
+     * keeps playback off the proxy's per-IP rate limit.
+     *
+     * Everything else is returned unchanged: HLS playlists (the proxy rewrites their segment URLs),
+     * `cors=1` / `resolve=1` wrappers, hosts that need special headers, and landing pages the proxy
+     * has to resolve (hubcloud / greenmotors / drive).
+     */
+    fun unwrapStreamProxyUrl(url: String): String {
+        val trimmed = url.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        val marker = "/api/stream-proxy?"
+        val idx = lower.indexOf(marker)
+        if (idx < 0) return url
+        val prefix = trimmed.substring(0, idx)
+        if (prefix.isNotEmpty() && !prefix.lowercase(Locale.ROOT).let { it == "https://spytube.in" || it == "https://www.spytube.in" }) {
+            return url
+        }
+        val params = trimmed.substring(idx + marker.length).substringBefore('#')
+            .split('&')
+            .mapNotNull { kv ->
+                val i = kv.indexOf('=')
+                if (i <= 0) null else kv.substring(0, i) to kv.substring(i + 1)
+            }
+            .toMap()
+        if (params.containsKey("cors") || params.containsKey("resolve")) return url
+        val target = try {
+            java.net.URLDecoder.decode(params["url"] ?: return url, "UTF-8")
+        } catch (_: Exception) {
+            return url
+        }
+        val lt = target.lowercase(Locale.ROOT)
+        if (!(lt.startsWith("https://") || lt.startsWith("http://"))) return url
+        if (!isDirectCloudOrigin(lt) || isM3u8Url(lt)) return url
+        return target
+    }
+
     fun isDirectCloudOrigin(url: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
         return lower.contains("cloudflarestorage.com") ||
