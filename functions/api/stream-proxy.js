@@ -266,7 +266,9 @@ async function concatSegments(context, targetUrls, referer, extraHeaders) {
     });
   }
   const rest = urls.slice(1).map((u) => fetch(u, { headers: upstreamHeaders(u, referer) }).catch(() => null));
-  const { readable, writable } = new TransformStream();
+  // IdentityTransformStream is Cloudflare's native pass-through: bytes never enter JavaScript, so (unlike a
+  // plain TransformStream) it does not burn CPU per chunk. Free plan allows ~10 ms CPU per request.
+  const { readable, writable } = (typeof IdentityTransformStream !== 'undefined') ? new IdentityTransformStream() : new TransformStream();
   const job = (async () => {
     try {
       await first.body.pipeTo(writable, { preventClose: true });
