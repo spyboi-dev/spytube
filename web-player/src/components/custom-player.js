@@ -2229,6 +2229,17 @@ export function createCustomPlayer({
         return;
       }
 
+      // Fast HLS streams first; then direct files, with 4K (huge) last, so a failed/stalled
+      // primary falls back to other quality levels quickly instead of jumping to a 49 GB file.
+      if (allSources.some(s => s.isHls)) {
+        const isBig = s => (s.height || 0) >= 2160;
+        allSources = [
+          ...allSources.filter(s => s.isHls),
+          ...allSources.filter(s => !s.isHls && !isBig(s)),
+          ...allSources.filter(s => !s.isHls && isBig(s))
+        ];
+      }
+
       const topSource = allSources[0];
       if (topSource?.language && topSource.language !== 'Default') {
         activeAudio = normalizeLanguageName(topSource.language, topSource.language) || 'Hindi';
