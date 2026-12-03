@@ -770,6 +770,24 @@ async function query4KHDHubDirectStreams(title, isTv, season, episode) {
 export async function onRequest(context) {
   const { request } = context;
   const url = new URL(request.url);
+
+  // Edge cache: extraction takes ~7s of scraper work; a cached answer is ~0.1s.
+  // Keyed by the full query string (tmdbId/type/season/episode/lang/title). 1 hour TTL.
+  let cache = null;
+  let cacheKey = null;
+  if (request.method === 'GET' && typeof caches !== 'undefined' && caches.default) {
+    try {
+      cache = caches.default;
+      cacheKey = new Request(url.toString(), { method: 'GET' });
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const h = new Headers(hit.headers);
+        h.set('X-SPYTube-Cache', 'HIT');
+        return new Response(hit.body, { status: hit.status, headers: h });
+      }
+    } catch (_) { cache = null; cacheKey = null; }
+  }
+
   const tmdbId = url.searchParams.get('tmdbId');
   const title = url.searchParams.get('title') || '';
   const type = url.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
@@ -791,14 +809,29 @@ export async function onRequest(context) {
   // Start scraper queries in parallel including 4KHDHub direct releases
   const scraperPromises = TOP_FAST_SCRAPERS.map(s => queryScraper(s, tmdbId, type, season, episode, embedUrl));
   const subPromise = fetchSubtitles(tmdbId, type === 'tv', season || 1, episode || 1);
-  const direct4kPromise = title ? query4KHDHubDirectStreams(title, type === 'tv', season || 1, episode || 1) : Promise.resolve([]);
+  const direct4kPromise = title
+    ? Promise.race([
+        query4KHDHubDirectStreams(title, type === 'tv', season || 1, episode || 1),
+        new Promise(resolve => setTimeout(() => resolve([]), 4000))
+      ])
+    : Promise.resolve([]);
 
-  const [results, stremioSubs, direct4kResults] = await Promise.all([
-    Promise.allSettled(scraperPromises),
-    subPromise,
-    direct4kPromise
-  ]);
+  // Fast path: answer after at most 4.5s with whatever has arrived; the full
+  // result keeps computing in the background and replaces the cache entry.
+  const DEADLINE_MS = 4500;
+  const track = (p) => { p.then(v => { p.__done = 1; p.__v = v; }, () => { p.__done = 1; p.__v = null; }); return p; };
+  scraperPromises.forEach(track); track(subPromise); track(direct4kPromise);
+  const fullResults = Promise.all([Promise.allSettled(scraperPromises), subPromise.catch(() => []), direct4kPromise.catch(() => [])]);
+  await Promise.race([fullResults, new Promise(r => setTimeout(r, DEADLINE_MS))]);
 
+  const pick = () => [
+    scraperPromises.map(p => p.__done ? { status: 'fulfilled', value: p.__v } : { status: 'rejected', reason: 'deadline' }),
+    (subPromise.__done && Array.isArray(subPromise.__v)) ? subPromise.__v : [],
+    (direct4kPromise.__done && Array.isArray(direct4kPromise.__v)) ? direct4kPromise.__v : []
+  ];
+  const [results, stremioSubs, direct4kResults] = pick();
+
+  function buildPayload(results, stremioSubs, direct4kResults) {
   const allSources = [];
   const allSubtitles = [...stremioSubs];
 
@@ -903,18 +936,57 @@ export async function onRequest(context) {
     }
   }
 
-  return new Response(JSON.stringify({
+  const payload = JSON.stringify({
     success: candidateSources.length > 0,
     server: 'SPYTube',
     primarySource: candidateSources[0] || null,
     sources: candidateSources,
     subtitles: uniqueSubs
-  }), {
+  });
+    return { payload, count: candidateSources.length };
+  }
+
+
+  const built = buildPayload(results, stremioSubs, direct4kResults);
+
+  if (cache && cacheKey) {
+    if (built.count > 0) {
+      try {
+        const cacheHeaders = new Headers({
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=3600'
+        });
+        context.waitUntil(cache.put(cacheKey, new Response(built.payload, { status: 200, headers: cacheHeaders })));
+      } catch (_) {}
+    }
+    // Replace the cache entry with the complete source list once every scraper finishes.
+    context.waitUntil(fullResults.then(([fRes, fSubs, fDirect]) => {
+      try {
+        const full = buildPayload(
+          fRes,
+          Array.isArray(fSubs) ? fSubs : [],
+          Array.isArray(fDirect) ? fDirect : []
+        );
+        if (full.count > 0) {
+          const h = new Headers({
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'public, max-age=3600'
+          });
+          return cache.put(cacheKey, new Response(full.payload, { status: 200, headers: h }));
+        }
+      } catch (_) {}
+    }).catch(() => {}));
+  }
+
+  return new Response(built.payload, {
     status: 200,
     headers: {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'X-SPYTube-Cache': 'MISS'
     }
   });
 }

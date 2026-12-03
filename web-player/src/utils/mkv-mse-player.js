@@ -154,6 +154,8 @@ export async function createMkvMsePlayer({
       requestInit: { mode: 'cors', credentials: 'omit', cache: 'default' },
       maxCacheSize: 160 * 1024 * 1024, // 160 MiB buffer cache for high bitrate 4K/1080p
       parallelism: 4, // 4 parallel workers for concurrent pipelined range chunk requests
+      // Cap retries: default retries forever, which hangs the player on a dead host
+      getRetryDelay: (x) => (x > 4 ? null : Math.min(2 ** (x - 2), 16)),
     }),
   });
 
