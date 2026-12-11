@@ -111,6 +111,12 @@ import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
+import androidx.media3.common.MediaMetadata
+import androidx.mediarouter.app.MediaRouteButton
+import com.google.android.gms.cast.framework.CastButtonFactory
+import com.google.android.gms.cast.framework.CastContext
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -658,6 +664,41 @@ fun NetflixPlayerScreen(
         onDispose { player.release() }
     }
 
+    // Google Cast: a real CastPlayer session, not a placeholder button.
+    // Playback transfers between the local ExoPlayer and the receiver,
+    // keeping position and the current stream.
+    var isCasting by remember { mutableStateOf(false) }
+    var castDeviceName by remember { mutableStateOf<String?>(null) }
+    var lastStreamUrl by remember { mutableStateOf<String?>(null) }
+    var lastStreamIsHls by remember { mutableStateOf(false) }
+    var lastStreamTitle by remember { mutableStateOf(title) }
+
+    val castPlayer = remember {
+        runCatching { CastPlayer(CastContext.getSharedInstance(context)) }.getOrNull()
+    }
+
+    fun activePlayer(): Player = if (isCasting && castPlayer != null) castPlayer else player
+
+    fun buildCastMediaItem(url: String, isHls: Boolean): Media3Item {
+        val builder = Media3Item.Builder()
+            .setUri(Uri.parse(url))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(lastStreamTitle)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+                    .build()
+            )
+        if (isHls) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        return builder.build()
+    }
+
+    fun loadOnCast(url: String, isHls: Boolean, startPosMs: Long) {
+        val cp = castPlayer ?: return
+        cp.setMediaItem(buildCastMediaItem(url, isHls), startPosMs.coerceAtLeast(0L))
+        cp.prepare()
+        cp.play()
+    }
+
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -701,8 +742,8 @@ fun NetflixPlayerScreen(
 
     fun saveResumeNow() {
         val id = tmdbId ?: return
-        val pos = player.currentPosition
-        val dur = player.duration
+        val pos = activePlayer().currentPosition
+        val dur = activePlayer().duration
         if (pos <= 5000L || dur <= 0L) return
         if (pos >= dur * 0.95) {
             PlaybackResumeStore.clear(context, resumeMediaType(), id, currentSeason, currentEpisode)
@@ -732,7 +773,7 @@ fun NetflixPlayerScreen(
             if (event == Lifecycle.Event.ON_STOP) {
                 val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     activity?.isInPictureInPictureMode == true
-                if (!inPip && player.isPlaying) {
+                if (!inPip && !isCasting && player.isPlaying) {
                     player.pause()
                 }
             }
@@ -943,6 +984,19 @@ fun NetflixPlayerScreen(
     ) {
         val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(sourceUrl)
         android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$cleanUrl, isHls=$isHls, subsCount=${subs.size}")
+        lastStreamUrl = cleanUrl
+        lastStreamIsHls = isHls
+        lastStreamTitle = if (isTv) "S$currentSeason:E$currentEpisode $title" else title
+        if (isCasting && castPlayer != null) {
+            // Receiver fetches the stream itself; local headers and track
+            // overrides do not apply. Sources that demand a Referer may
+            // refuse the receiver, which surfaces as a cast error and
+            // falls back to phone playback.
+            isPlaybackReady = false
+            readySinceMs = 0L
+            loadOnCast(cleanUrl, isHls, resumePosMs ?: 0L)
+            return
+        }
         // Never carry the previous stream's cues into the new one.
         activeSubtitleCues = emptyList()
         embeddedCues = emptyList()
@@ -1399,7 +1453,7 @@ fun NetflixPlayerScreen(
 
     fun playNextEpisode() {
         if (!isTv) {
-            player.seekTo(player.currentPosition + 60_000)
+            activePlayer().seekTo(activePlayer().currentPosition + 60_000)
             return
         }
         val nextEp = currentEpisode + 1
@@ -1440,6 +1494,87 @@ fun NetflixPlayerScreen(
             currentEpisode = nextEp
         }
     }
+
+    DisposableEffect(castPlayer) {
+        val cp = castPlayer
+        if (cp == null) {
+            onDispose { }
+        } else {
+            val sessionListener = object : SessionAvailabilityListener {
+                override fun onCastSessionAvailable() {
+                    isCasting = true
+                    castDeviceName = runCatching {
+                        CastContext.getSharedInstance(context).sessionManager.currentCastSession?.castDevice?.friendlyName
+                    }.getOrNull()
+                    val url = lastStreamUrl
+                    if (url != null) {
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = player.isPlaying
+                        player.pause()
+                        loadOnCast(url, lastStreamIsHls, pos)
+                        if (!wasPlaying) cp.pause()
+                    }
+                }
+
+                override fun onCastSessionUnavailable() {
+                    val pos = cp.currentPosition.coerceAtLeast(0L)
+                    val wasPlaying = cp.isPlaying
+                    isCasting = false
+                    castDeviceName = null
+                    val url = lastStreamUrl
+                    if (url != null) {
+                        player.seekTo(pos)
+                        if (wasPlaying) player.play()
+                    }
+                }
+            }
+            cp.setSessionAvailabilityListener(sessionListener)
+            val castListener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (!isCasting) return
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        isPlaybackReady = true
+                        if (readySinceMs == 0L) readySinceMs = System.currentTimeMillis()
+                    }
+                    if (playbackState == Player.STATE_ENDED) {
+                        clearResume()
+                        if (isTv) {
+                            playNextEpisode()
+                        } else {
+                            cp.seekTo(0L)
+                            cp.pause()
+                        }
+                    }
+                }
+
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    if (isCasting) isPlaying = playing
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (!isCasting) return
+                    android.widget.Toast.makeText(
+                        context,
+                        "Cast playback failed on this source. Playing on phone.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    val pos = cp.currentPosition.coerceAtLeast(0L)
+                    runCatching { CastContext.getSharedInstance(context).sessionManager.endCurrentSession(true) }
+                    isCasting = false
+                    player.seekTo(pos)
+                    player.play()
+                }
+            }
+            cp.addListener(castListener)
+            onDispose {
+                cp.setSessionAvailabilityListener(null)
+                cp.removeListener(castListener)
+                cp.release()
+            }
+        }
+    }
+
 
     fun startExtraction(
         isUserRetry: Boolean = false,
@@ -1778,9 +1913,10 @@ fun NetflixPlayerScreen(
     // resume writes throttled to every 5s, plus on pause and on dispose.
     LaunchedEffect(player) {
         while (true) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            buffered = player.bufferedPosition.coerceAtLeast(0L)
-            duration = player.duration.coerceAtLeast(0L)
+            val ap = activePlayer()
+            position = ap.currentPosition.coerceAtLeast(0L)
+            buffered = ap.bufferedPosition.coerceAtLeast(0L)
+            duration = ap.duration.coerceAtLeast(0L)
             val now = System.currentTimeMillis()
             if (readySinceMs > 0L && now - readySinceMs >= 30_000L) {
                 if (retryCount != 0 || directRetryLoopCount != 0 || triedDirectUrls.isNotEmpty()) {
@@ -1828,8 +1964,8 @@ fun NetflixPlayerScreen(
 
     fun triggerSeek(isForward: Boolean) {
         val deltaSec = if (isForward) 10 else -10
-        val targetPos = (player.currentPosition + deltaSec * 1000L).coerceIn(0L, duration)
-        player.seekTo(targetPos)
+        val targetPos = (activePlayer().currentPosition + deltaSec * 1000L).coerceIn(0L, duration)
+        activePlayer().seekTo(targetPos)
         controlsVisible = true
 
         val dir = if (isForward) 1 else -1
@@ -1859,7 +1995,7 @@ fun NetflixPlayerScreen(
     }
 
     fun seekBy(ms: Long) {
-        player.seekTo((player.currentPosition + ms).coerceIn(0L, duration))
+        activePlayer().seekTo((activePlayer().currentPosition + ms).coerceIn(0L, duration))
         controlsVisible = true
     }
 
@@ -1924,11 +2060,43 @@ fun NetflixPlayerScreen(
                     view
                 },
                 update = { pv ->
-                    pv.player = player
+                    pv.player = if (isCasting) null else player
                     pv.resizeMode = resizeMode
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            if (isCasting) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Default.Cast,
+                        contentDescription = null,
+                        tint = Color(0xFFE50914),
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Casting to ${castDeviceName ?: "TV"}",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = lastStreamTitle,
+                        color = Color.White.copy(0.7f),
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 32.dp)
+                    )
+                }
+            }
         }
 
         // Subtitle Overlay (Netflix style caption pill)
@@ -2266,14 +2434,26 @@ fun NetflixPlayerScreen(
                             modifier = Modifier.weight(1f)
                         )
 
-                        // Top Right: PiP, Lock
+                        // Top Right: Cast, PiP, Lock
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (castPlayer != null) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        MediaRouteButton(ctx).apply {
+                                            CastButtonFactory.setUpMediaRouteButton(ctx, this)
+                                        }
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                )
+                            }
                             IconButton(
                                 onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    if (isCasting) {
+                                        android.widget.Toast.makeText(context, "Stop casting to use PiP", android.widget.Toast.LENGTH_SHORT).show()
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         val act = context.findActivity()
                                         if (act != null) {
                                             controlsVisible = false
@@ -2419,7 +2599,7 @@ fun NetflixPlayerScreen(
                         } else {
                             IconButton(
                                 onClick = {
-                                    if (player.isPlaying) player.pause() else player.play()
+                                    if (activePlayer().isPlaying) activePlayer().pause() else activePlayer().play()
                                     controlsVisible = true
                                 },
                                 modifier = Modifier.size(68.dp)
@@ -2526,7 +2706,7 @@ fun NetflixPlayerScreen(
                                     progressBarRangeInfo = ProgressBarRangeInfo(progressFraction, 0f..1f)
                                     setProgress { target ->
                                         if (duration > 0) {
-                                            player.seekTo((target.coerceIn(0f, 1f) * duration).toLong())
+                                            activePlayer().seekTo((target.coerceIn(0f, 1f) * duration).toLong())
                                             controlsVisible = true
                                             true
                                         } else {
@@ -2539,7 +2719,7 @@ fun NetflixPlayerScreen(
                                         onTap = { offset ->
                                             if (duration > 0) {
                                                 val fraction = (offset.x / size.width).coerceIn(0f, 1f)
-                                                player.seekTo((fraction * duration).toLong())
+                                                activePlayer().seekTo((fraction * duration).toLong())
                                                 controlsVisible = true
                                             }
                                         }
@@ -2553,7 +2733,7 @@ fun NetflixPlayerScreen(
                                         },
                                         onDragEnd = {
                                             if (duration > 0) {
-                                                player.seekTo((scrubFraction * duration).toLong())
+                                                activePlayer().seekTo((scrubFraction * duration).toLong())
                                             }
                                             isScrubbing = false
                                             controlsVisible = true
@@ -2654,82 +2834,91 @@ fun NetflixPlayerScreen(
 
                     Spacer(Modifier.height(1.dp))
 
-                    // Netflix Reference Bottom Action Bar: Centered in the middle horizontally
+                    // Bottom action bar: equal slots so no label can wrap
+                    // or squeeze out on narrow landscape widths.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val resizeLabel = when (resizeMode) {
-                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
-                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
-                                else -> "Fill"
+                        val resizeLabel = when (resizeMode) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+                            else -> "Fill"
+                        }
+                        BottomAction(
+                            icon = Icons.Default.Fullscreen,
+                            label = resizeLabel,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                resizeMode = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
                             }
-                            BottomAction(
-                                icon = Icons.Default.Fullscreen,
-                                label = resizeLabel,
-                                onClick = {
-                                    resizeMode = when (resizeMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                }
-                            )
+                        )
 
-                            BottomAction(
-                                icon = Icons.Default.Speed,
-                                label = if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
-                                isActive = sheet == SheetType.Speed,
-                                onClick = {
-                                    controlsVisible = true
-                                    sheet = SheetType.Speed
-                                }
-                            )
+                        BottomAction(
+                            icon = Icons.Default.Speed,
+                            label = if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
+                            isActive = sheet == SheetType.Speed,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                controlsVisible = true
+                                sheet = SheetType.Speed
+                            }
+                        )
 
-                            BottomAction(
-                                icon = Icons.Default.HighQuality,
-                                label = formatQualityButtonLabel(selectedQuality),
-                                isActive = sheet == SheetType.Quality,
-                                onClick = {
+                        BottomAction(
+                            icon = Icons.Default.HighQuality,
+                            label = formatQualityButtonLabel(selectedQuality),
+                            isActive = sheet == SheetType.Quality,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (isCasting) {
+                                    android.widget.Toast.makeText(context, "Quality is set by the TV while casting", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
                                     controlsVisible = true
                                     sheet = SheetType.Quality
                                 }
-                            )
-
-                            if (isTv) {
-                                BottomAction(
-                                    icon = Icons.Default.Layers,
-                                    label = "Episodes",
-                                    isActive = sheet == SheetType.Episodes,
-                                    onClick = {
-                                        controlsVisible = true
-                                        sheet = SheetType.Episodes
-                                    }
-                                )
                             }
+                        )
 
+                        if (isTv) {
                             BottomAction(
-                                icon = Icons.Default.Subtitles,
-                                label = "Audio & Subtitles",
-                                isActive = sheet == SheetType.AudioSubtitles,
+                                icon = Icons.Default.Layers,
+                                label = "Episodes",
+                                isActive = sheet == SheetType.Episodes,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
+                                    controlsVisible = true
+                                    sheet = SheetType.Episodes
+                                }
+                            )
+                        }
+
+                        BottomAction(
+                            icon = Icons.Default.Subtitles,
+                            label = "Audio & Subtitles",
+                            isActive = sheet == SheetType.AudioSubtitles,
+                            modifier = Modifier.weight(1.4f),
+                            onClick = {
+                                if (isCasting) {
+                                    android.widget.Toast.makeText(context, "Audio and subtitles are set by the TV while casting", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
                                     controlsVisible = true
                                     sheet = SheetType.AudioSubtitles
                                 }
-                            )
-
-                            if (isTv) {
-                                BottomAction(
-                                    icon = Icons.Default.SkipNext,
-                                    label = "Next Episode",
-                                    onClick = { playNextEpisode() }
-                                )
                             }
+                        )
+
+                        if (isTv) {
+                            BottomAction(
+                                icon = Icons.Default.SkipNext,
+                                label = "Next Episode",
+                                modifier = Modifier.weight(1.2f),
+                                onClick = { playNextEpisode() }
+                            )
                         }
                     }
                 }
@@ -2919,7 +3108,7 @@ fun NetflixPlayerScreen(
                                 val label = if (sp == 1f) "1X (Normal)" else "${sp}X"
                                 SheetRow(label, sp == speed) {
                                     speed = sp
-                                    player.setPlaybackSpeed(sp)
+                                    activePlayer().setPlaybackSpeed(sp)
                                     sheet = SheetType.None
                                 }
                             }
@@ -2995,33 +3184,38 @@ private fun BottomAction(
     icon: ImageVector,
     label: String,
     isActive: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val activeColor = Color(0xFFE50914)
     val inactiveColor = Color.White
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
                 onClick = onClick
             )
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Icon(
             icon,
             contentDescription = label,
             tint = if (isActive) activeColor else inactiveColor,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(22.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             label,
             color = if (isActive) activeColor else inactiveColor,
-            fontSize = 14.5.sp,
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold
+            fontSize = 13.5.sp,
+            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }
