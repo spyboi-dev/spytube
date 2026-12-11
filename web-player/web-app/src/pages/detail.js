@@ -480,7 +480,10 @@ export async function renderDetail(container, params) {
     // 4K badge: only when a real 4K source exists for this title
     (async () => {
       try {
-        const qp = new URLSearchParams({ tmdbId: String(id), type: isTv ? 'tv' : 'movie', title: title, lang: 'hi' });
+        // Same key order as the player's /api/streams request (URLSearchParams keeps
+        // insertion order), so the prefetch promise and the edge cache entry hit.
+        const qp = new URLSearchParams({ tmdbId: String(id), type: isTv ? 'tv' : 'movie', lang: 'hi' });
+        if (title) qp.set('title', title);
         if (isTv) { qp.set('season', String(currentSeason)); qp.set('episode', String(currentEpisode)); }
         const key = qp.toString();
         // Warm the streams cache so pressing Play skips the cold scrape
