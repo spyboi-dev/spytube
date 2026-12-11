@@ -70,6 +70,8 @@ fun MyListScreen(
                 )
             )
 
+            StreamingSourcesSection()
+
             if (favorites.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -235,5 +237,80 @@ fun MyListScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StreamingSourcesSection() {
+    val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
+    var movieBox by remember {
+        mutableStateOf(com.spytube.app.api.ProviderSettings.isEnabled(context, com.spytube.app.api.ProviderSettings.MOVIEBOX))
+    }
+    var fourK by remember {
+        mutableStateOf(com.spytube.app.api.ProviderSettings.isEnabled(context, com.spytube.app.api.ProviderSettings.FOURKHDHUB))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = SpyTubeSpacing.lg)
+            .padding(bottom = SpyTubeSpacing.lg)
+    ) {
+        Text(
+            text = "Streaming sources",
+            color = colors.textPrimary,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(bottom = SpyTubeSpacing.sm)
+        )
+        ProviderToggleRow(
+            label = "MovieBox",
+            detail = "Multi-language audio and subtitles",
+            checked = movieBox,
+            onCheckedChange = {
+                movieBox = it
+                com.spytube.app.api.ProviderSettings.setEnabled(context, com.spytube.app.api.ProviderSettings.MOVIEBOX, it)
+            }
+        )
+        ProviderToggleRow(
+            label = "4KHDHub",
+            detail = "4K and high-bitrate releases",
+            checked = fourK,
+            onCheckedChange = {
+                fourK = it
+                com.spytube.app.api.ProviderSettings.setEnabled(context, com.spytube.app.api.ProviderSettings.FOURKHDHUB, it)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProviderToggleRow(
+    label: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = LocalSpyTubeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {}
+            .padding(vertical = SpyTubeSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, color = colors.textPrimary, style = MaterialTheme.typography.bodyLarge)
+            Text(text = detail, color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+        }
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedTrackColor = colors.accentRed,
+                checkedThumbColor = colors.onAccent
+            ),
+            modifier = Modifier.focusRing(SpyTubeRadius.pill)
+        )
     }
 }

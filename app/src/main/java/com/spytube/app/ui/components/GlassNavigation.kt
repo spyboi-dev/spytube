@@ -107,6 +107,18 @@ private class GlassViewHolder {
     var view: AppleLiquidGlassSurfaceView? = null
 }
 
+private var softwareRendererCache: Boolean? = null
+
+private fun isSoftwareRenderer(): Boolean {
+    softwareRendererCache?.let { return it }
+    val hardware = android.os.Build.HARDWARE.lowercase()
+    val fingerprint = android.os.Build.FINGERPRINT.lowercase()
+    val result = hardware.contains("ranchu") || hardware.contains("goldfish") ||
+        fingerprint.contains("generic") && fingerprint.contains("emulator")
+    softwareRendererCache = result
+    return result
+}
+
 data class NavItem(
     val title: String,
     val icon: ImageVector,
@@ -214,7 +226,11 @@ fun GlassBottomNavigation(
                 bottom = (GlassFloatingNavSpec.BottomFloatPaddingDp - GlassFloatingNavSpec.DropletBleedDp).dp
             )
 
-        if (backdropTargetView != null) {
+        // Software renderers (emulators, SwiftShader) cannot carry the GL glass
+        // capture at frame rate; the Compose fallback keeps the same material
+        // language at a fraction of the draw cost.
+        val useGlGlass = backdropTargetView != null && !isSoftwareRenderer()
+        if (useGlGlass) {
             AppleLiquidGlassBar(
                 targetView = backdropTargetView,
                 mainItems = mainItems,

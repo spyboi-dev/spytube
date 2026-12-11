@@ -64,7 +64,9 @@ object NxShaExtractor {
         val quality: String, // "2160p (4K)", "1080p", "720p", "480p", "360p", "Auto"
         val language: String, // "Hindi", "English", "Tamil", "Telugu", etc.
         val rawLabel: String,
-        val isHls: Boolean
+        val isHls: Boolean,
+        val isDash: Boolean = false,
+        val headers: Map<String, String> = emptyMap()
     )
 
     data class StreamResult(
@@ -368,6 +370,8 @@ object NxShaExtractor {
         title: String? = null,
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
         onSubtitles: ((List<Subtitle>) -> Unit)? = null,
+        context: android.content.Context? = null,
+        year: String? = null,
     ): StreamResult? = withContext(Dispatchers.IO) {
         val cacheKey = "movie:$tmdbId:$lang"
         val cached = memoryCache[cacheKey]
@@ -391,6 +395,8 @@ object NxShaExtractor {
             onMoreSources = onMoreSources,
             onSubtitles = onSubtitles,
             cacheKey = cacheKey,
+            context = context,
+            year = year,
         )
         if (result != null) {
             memoryCache[cacheKey] = Pair(result, System.currentTimeMillis())
@@ -406,6 +412,8 @@ object NxShaExtractor {
         title: String? = null,
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
         onSubtitles: ((List<Subtitle>) -> Unit)? = null,
+        context: android.content.Context? = null,
+        year: String? = null,
     ): StreamResult? = withContext(Dispatchers.IO) {
         val cacheKey = "tv:$tmdbId:$season:$episode:$lang"
         val cached = memoryCache[cacheKey]
@@ -427,6 +435,8 @@ object NxShaExtractor {
             onMoreSources = onMoreSources,
             onSubtitles = onSubtitles,
             cacheKey = cacheKey,
+            context = context,
+            year = year,
         )
         if (result != null) {
             memoryCache[cacheKey] = Pair(result, System.currentTimeMillis())
@@ -444,6 +454,8 @@ object NxShaExtractor {
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
         onSubtitles: ((List<Subtitle>) -> Unit)? = null,
         cacheKey: String? = null,
+        context: android.content.Context? = null,
+        year: String? = null,
     ): StreamResult? = supervisorScope {
         // Scraper/4K jobs run in a detached scope so the fast HLS result can
         // return without joining them; late arrivals still reach the player
@@ -589,6 +601,78 @@ object NxShaExtractor {
             launchScraperJob(scraper)
         }
 
+        // MovieBox provider: signed BFF search + play-info (DASH/MP4 with
+        // per-source CDN headers). Races alongside the scrapers; its sources
+        // merge into the quality list and can win the primary slot when the
+        // scrapers have not dispatched yet.
+        val movieBoxJob = detachedScope.launch {
+            if (context == null || title.isNullOrBlank()) return@launch
+            if (!ProviderSettings.isEnabled(context, ProviderSettings.MOVIEBOX)) return@launch
+            withTimeoutOrNull(15_000L) {
+                try {
+                    val mbStreams = MovieBoxClient.fetchStreams(
+                        context = context,
+                        title = title,
+                        year = year,
+                        isTv = type == "tv",
+                        season = season,
+                        episode = episode,
+                        preferHindi = true
+                    )
+                    if (mbStreams.isEmpty()) return@withTimeoutOrNull
+                    val mbSources = mbStreams.mapIndexed { idx, mb ->
+                        StreamSource(
+                            id = "moviebox-$idx",
+                            url = mb.url,
+                            quality = mb.quality,
+                            language = mb.language,
+                            rawLabel = "MovieBox ${mb.quality} ${mb.language}",
+                            isHls = false,
+                            isDash = mb.isDash,
+                            headers = mb.headers
+                        )
+                    }
+                    allSourcesCollected.addAll(mbSources)
+                    if (cacheKey != null) mergeIntoCache(cacheKey, mbSources, emptyList())
+                    onMoreSources?.invoke(mbSources)
+                    if (hasDispatchedPrimary.compareAndSet(false, true)) {
+                        val best = mbSources.firstOrNull { it.language == "Hindi" && it.quality == "1080p" }
+                            ?: mbSources.firstOrNull { it.language == "Hindi" }
+                            ?: mbSources.firstOrNull { it.quality == "1080p" }
+                            ?: mbSources.first()
+                        resultChannel.trySend(
+                            StreamResult(
+                                primarySource = best,
+                                allSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(allSourcesCollected.toList()),
+                                headers = best.headers,
+                                subtitles = allSubtitlesCollected.toList().distinctBy { it.url }
+                            )
+                        )
+                    }
+                    // Captions ride along when the subject exposes them.
+                    try {
+                        val caps = MovieBoxClient.fetchCaptions(
+                            context = context,
+                            title = title,
+                            year = year,
+                            isTv = type == "tv",
+                            season = season,
+                            episode = episode
+                        )
+                        if (caps.isNotEmpty()) {
+                            allSubtitlesCollected.addAll(caps)
+                            if (cacheKey != null) mergeIntoCache(cacheKey, emptyList(), caps)
+                            onSubtitles?.invoke(caps)
+                        }
+                    } catch (ignored: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "MovieBox extraction failed: ${e.message}")
+                }
+            }
+        }
+
         // Parallel 4KHDHub direct download streams extraction (matches webapp behavior 1-to-1)
         val direct4kJob = detachedScope.launch {
             // Hard deadline: the 4K path must never hold the player hostage.
@@ -597,7 +681,9 @@ object NxShaExtractor {
                 val dlLinks = mutableListOf<HiCineDownloadLink>()
 
                 // 1. Fetch directly from 4KHDHub scraper using title (the primary source for 4K releases)
-                if (!title.isNullOrBlank()) {
+                if (!title.isNullOrBlank() &&
+                    (context == null || ProviderSettings.isEnabled(context, ProviderSettings.FOURKHDHUB))
+                ) {
                     try {
                         val scraped4k = FourKHDHubClient.fetchLinks(
                             searchTitle = title,
@@ -616,7 +702,7 @@ object NxShaExtractor {
 
                 // 2. Fetch from direct download API
                 try {
-                    val apiLinks = fetchDirectDownloadLinks(tmdbId, isTv = type == "tv", season = season, episode = episode, title = title)
+                    val apiLinks = fetchDirectDownloadLinks(tmdbId, isTv = type == "tv", season = season, episode = episode, title = title, context = context, year = year)
                     if (apiLinks.isNotEmpty()) {
                         dlLinks.addAll(apiLinks)
                     }
@@ -1182,7 +1268,9 @@ object NxShaExtractor {
         isTv: Boolean,
         season: Int?,
         episode: Int?,
-        title: String? = null
+        title: String? = null,
+        context: android.content.Context? = null,
+        year: String? = null
     ): List<HiCineDownloadLink> {
         if (tmdbId.isBlank()) return emptyList()
         val memoKey = "$tmdbId|$isTv|${season ?: -1}|${episode ?: -1}"
@@ -1191,7 +1279,7 @@ object NxShaExtractor {
         }
         val deferred = directLinksInFlight.computeIfAbsent(memoKey) {
             CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
-                fetchDirectDownloadLinksInternal(tmdbId, isTv, season, episode, title)
+                fetchDirectDownloadLinksInternal(tmdbId, isTv, season, episode, title, context, year)
             }
         }
         return try {
@@ -1210,7 +1298,9 @@ object NxShaExtractor {
         isTv: Boolean,
         season: Int?,
         episode: Int?,
-        title: String? = null
+        title: String? = null,
+        context: android.content.Context? = null,
+        year: String? = null
     ): List<HiCineDownloadLink> = withContext(Dispatchers.IO) {
         if (tmdbId.isBlank()) return@withContext emptyList()
         val type = if (isTv) "tv" else "movie"
@@ -1297,6 +1387,28 @@ object NxShaExtractor {
                         source = "SPYTube"
                     )
                 )
+            }
+        }
+
+        // MovieBox direct files join the same quality picker.
+        if (context != null && !title.isNullOrBlank() &&
+            ProviderSettings.isEnabled(context, ProviderSettings.MOVIEBOX)
+        ) {
+            try {
+                val mbLinks = withTimeoutOrNull(15_000L) {
+                    MovieBoxClient.fetchDownloadLinks(
+                        context = context,
+                        title = title,
+                        year = year,
+                        isTv = isTv,
+                        season = season,
+                        episode = episode,
+                        preferHindi = true
+                    )
+                } ?: emptyList()
+                links.addAll(mbLinks)
+            } catch (e: Exception) {
+                Log.w(TAG, "MovieBox download links failed: ${e.message}")
             }
         }
 

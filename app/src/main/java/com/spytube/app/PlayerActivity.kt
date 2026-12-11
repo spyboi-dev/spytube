@@ -367,6 +367,8 @@ class PlayerActivity : ComponentActivity() {
             else -> "SPYTube"
         }
 
+        val year = mediaItem?.year?.takeIf { it.isNotBlank() && it != "N/A" && it != "Unknown" }
+
         val subtitle = if (isTv) {
             String.format(Locale.US, "Season %d • Episode %d", season, episode)
         } else {
@@ -407,6 +409,7 @@ class PlayerActivity : ComponentActivity() {
                         season = season,
                         episode = episode,
                         title = title,
+                        year = year,
                         subtitle = subtitle,
                         isPip = isPipMode,
                         initialSheet = initSheet,
@@ -552,6 +555,7 @@ fun NetflixPlayerScreen(
     season: Int,
     episode: Int,
     title: String,
+    year: String? = null,
     subtitle: String,
     isPip: Boolean = false,
     initialSheet: SheetType = SheetType.None,
@@ -981,7 +985,8 @@ fun NetflixPlayerScreen(
         headers: Map<String, String>,
         subs: List<NxShaExtractor.Subtitle>,
         isHls: Boolean,
-        resumePosMs: Long? = null
+        resumePosMs: Long? = null,
+        isDash: Boolean = false
     ) {
         val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(sourceUrl)
         android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$cleanUrl, isHls=$isHls, subsCount=${subs.size}")
@@ -1024,6 +1029,8 @@ fun NetflixPlayerScreen(
         val mediaItemBuilder = Media3Item.Builder().setUri(Uri.parse(cleanUrl))
         if (isHls) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (isDash || cleanUrl.contains(".mpd", ignoreCase = true)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
 
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
@@ -1198,7 +1205,7 @@ fun NetflixPlayerScreen(
             val src = streamResult?.allSources?.firstOrNull { it.language.equals(option, ignoreCase = true) }
             if (src != null && src.url != currentSource?.url) {
                 currentSource = src
-                loadAndPlayStream(src.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), src.isHls, player.currentPosition)
+                loadAndPlayStream(src.url, src.headers.ifEmpty { streamResult?.headers ?: emptyMap() }, streamResult?.subtitles ?: emptyList(), src.isHls, player.currentPosition, src.isDash)
             }
         }
     }
@@ -1225,7 +1232,7 @@ fun NetflixPlayerScreen(
             val primary = streamResult?.primarySource
             if (primary != null && primary.url != currentSource?.url) {
                 currentSource = primary
-                loadAndPlayStream(primary.url, streamResult?.headers ?: emptyMap(), streamResult?.subtitles ?: emptyList(), primary.isHls, player.currentPosition.coerceAtLeast(0L))
+                loadAndPlayStream(primary.url, primary.headers.ifEmpty { streamResult?.headers ?: emptyMap() }, streamResult?.subtitles ?: emptyList(), primary.isHls, player.currentPosition.coerceAtLeast(0L), primary.isDash)
             }
         } else {
             val resetVideo = params.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -1245,10 +1252,11 @@ fun NetflixPlayerScreen(
                     currentSource = directMatch
                     loadAndPlayStream(
                         sourceUrl = directMatch.url,
-                        headers = streamResult?.headers ?: emptyMap(),
+                        headers = directMatch.headers.ifEmpty { streamResult?.headers ?: emptyMap() },
                         subs = streamResult?.subtitles ?: emptyList(),
                         isHls = directMatch.isHls,
-                        resumePosMs = player.currentPosition.coerceAtLeast(0L)
+                        resumePosMs = player.currentPosition.coerceAtLeast(0L),
+                        isDash = directMatch.isDash
                     )
                 }
                 return
@@ -1439,7 +1447,7 @@ fun NetflixPlayerScreen(
         coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 android.util.Log.d("PlayerActivity", "Preloading next episode $currentSeason:$nextEp in background...")
-                val res = NxShaExtractor.extractTv(tmdbId, currentSeason, nextEp, lang = "hi", title = title)
+                val res = NxShaExtractor.extractTv(tmdbId, currentSeason, nextEp, lang = "hi", title = title, context = context, year = year)
 
                 if (res != null) {
                     preloadedNextResult = res
@@ -1483,10 +1491,11 @@ fun NetflixPlayerScreen(
 
             loadAndPlayStream(
                 sourceUrl = cachedResult.primarySource.url,
-                headers = cachedResult.headers,
+                headers = cachedResult.primarySource.headers.ifEmpty { cachedResult.headers },
                 subs = cachedResult.subtitles,
                 isHls = cachedResult.primarySource.isHls,
-                resumePosMs = 0L
+                resumePosMs = 0L,
+                isDash = cachedResult.primarySource.isDash
             )
             preloadedNextResult = null
             preloadedEpisodeKey = null
@@ -1661,9 +1670,9 @@ fun NetflixPlayerScreen(
                         }
                     }
                     res = if (isTv) {
-                        NxShaExtractor.extractTv(tmdbId, currentSeason, currentEpisode, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs)
+                        NxShaExtractor.extractTv(tmdbId, currentSeason, currentEpisode, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs, context = context, year = year)
                     } else {
-                        NxShaExtractor.extractMovie(tmdbId, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs)
+                        NxShaExtractor.extractMovie(tmdbId, lang = "hi", title = title, onMoreSources = onMore, onSubtitles = onMoreSubs, context = context, year = year)
                     }
                     if (res != null) break
                 } catch (e: Exception) {
@@ -1716,10 +1725,11 @@ fun NetflixPlayerScreen(
                 updateTracksAndSources(result = finalRes)
                 loadAndPlayStream(
                     sourceUrl = chosenSource.url,
-                    headers = finalRes.headers,
+                    headers = chosenSource.headers.ifEmpty { finalRes.headers },
                     subs = finalRes.subtitles,
                     isHls = chosenSource.isHls,
-                    resumePosMs = preservePositionMs
+                    resumePosMs = preservePositionMs,
+                    isDash = chosenSource.isDash
                 )
                 if (selectedSub != "Off") {
                     applySubtitle(selectedSub)
@@ -1808,10 +1818,11 @@ fun NetflixPlayerScreen(
                         currentSource = nextSource
                         loadAndPlayStream(
                             sourceUrl = nextSource.url,
-                            headers = streamResult?.headers ?: emptyMap(),
+                            headers = nextSource.headers.ifEmpty { streamResult?.headers ?: emptyMap() },
                             subs = streamResult?.subtitles ?: emptyList(),
                             isHls = nextSource.isHls,
-                            resumePosMs = resumePos
+                            resumePosMs = resumePos,
+                            isDash = nextSource.isDash
                         )
                     }
                     return
