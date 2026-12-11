@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
             .setConnectTimeout(30_000)
             .setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36")
             .build()
-        com.downloader.PRDownloader.initialize(applicationContext, config)
+        Thread { com.downloader.PRDownloader.initialize(applicationContext, config) }.start()
         enable120fps()
 
         val isModalOverlayVisible = mutableStateOf(false)
@@ -108,8 +108,9 @@ class MainActivity : ComponentActivity() {
                             isWelcomeVisible || (showUpdateDialog && updateInfo != null)
                     }
 
-                    // Check for updates on launch
+                    // Check for updates after first frames settle
                     LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(1500)
                         UpdateManager.checkForUpdate(context) { info ->
                             updateInfo = info
                             if (info.state != UpdateManager.UpdateState.NO_UPDATE) {

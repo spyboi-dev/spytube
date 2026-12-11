@@ -90,6 +90,7 @@ import com.spytube.app.ui.components.safeLayerBackdrop
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -2836,6 +2837,8 @@ fun NetflixPlayerScreen(
 
                     // Bottom action bar: equal slots so no label can wrap
                     // or squeeze out on narrow landscape widths.
+                    val barWidthDp = LocalConfiguration.current.screenWidthDp
+                    val compactLabels = barWidthDp < 640
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -2899,7 +2902,7 @@ fun NetflixPlayerScreen(
 
                         BottomAction(
                             icon = Icons.Default.Subtitles,
-                            label = "Audio & Subtitles",
+                            label = if (compactLabels) "Audio" else "Audio & Subtitles",
                             isActive = sheet == SheetType.AudioSubtitles,
                             modifier = Modifier.weight(1.4f),
                             onClick = {
@@ -2915,7 +2918,7 @@ fun NetflixPlayerScreen(
                         if (isTv) {
                             BottomAction(
                                 icon = Icons.Default.SkipNext,
-                                label = "Next Episode",
+                                label = if (compactLabels) "Next" else "Next Episode",
                                 modifier = Modifier.weight(1.2f),
                                 onClick = { playNextEpisode() }
                             )

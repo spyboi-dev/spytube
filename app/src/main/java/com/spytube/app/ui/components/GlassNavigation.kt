@@ -80,6 +80,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -710,22 +713,32 @@ private fun FloatingGlassTabItem(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            Text(
-                text = item.title,
-                style = TextStyle(
-                    color = labelColor,
-                    fontSize = 11.sp,
-                    fontWeight = if (templateMode || isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 14.sp,
-                    shadow = if (templateMode) null else Shadow(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        offset = Offset(0f, 1.5f),
-                        blurRadius = 6f
-                    )
-                ),
-                softWrap = false,
-                maxLines = 1
-            )
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale.coerceAtMost(1.3f)
+                )
+            ) {
+                Text(
+                    text = item.title,
+                    style = TextStyle(
+                        color = labelColor,
+                        fontSize = 11.sp,
+                        fontWeight = if (templateMode || isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        lineHeight = 14.sp,
+                        shadow = if (templateMode) null else Shadow(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            offset = Offset(0f, 1.5f),
+                            blurRadius = 6f
+                        )
+                    ),
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
