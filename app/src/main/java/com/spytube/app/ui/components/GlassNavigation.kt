@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -91,6 +93,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 import com.spytube.app.ui.theme.NetflixRed
 import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
@@ -102,10 +110,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ── Data & Design Spec (Apple iOS 26 Liquid Glass Capsule + Detached Search Orb) ──
-
-private class GlassViewHolder {
-    var view: AppleLiquidGlassSurfaceView? = null
-}
 
 private var softwareRendererCache: Boolean? = null
 
@@ -184,9 +188,8 @@ private val FallbackRimBrush = Brush.verticalGradient(
  * - Left floating rounded-capsule hosting primary tabs (`Home`, `Movies`, `Live TV`, `Offline`)
  *   with an interactive crystal magnifying selection droplet that swells & refracts tab glyphs.
  * - Right detached circular Liquid Glass Search orb (`10.dp` gap).
- * - Uses [AppleLiquidGlassSurfaceView] (OpenGL ES 2.0 real-time optical refraction + dispersion
- *   + Dual-Kawase blur + gyro-reactive Fresnel catchlights) when [LocalBackdropTargetView] is bound,
- *   functioning cleanly across API 24–36 (including Android 12 API 31).
+ * - Rendered with the kyant backdrop library (real lens refraction of the
+ *   content behind the bar); software renderers get the Compose fallback.
  */
 @Composable
 fun GlassBottomNavigation(
@@ -196,7 +199,6 @@ fun GlassBottomNavigation(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val backdropTargetView = LocalBackdropTargetView.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val isNavVisible = GlassFloatingNavSpec.shouldShowFloatingNav(imeBottomPx)
 
@@ -226,16 +228,14 @@ fun GlassBottomNavigation(
                 bottom = (GlassFloatingNavSpec.BottomFloatPaddingDp - GlassFloatingNavSpec.DropletBleedDp).dp
             )
 
-        // Software renderers (emulators, SwiftShader) cannot carry the GL glass
-        // capture at frame rate; the Compose fallback keeps the same material
-        // language at a fraction of the draw cost.
-        val useGlGlass = backdropTargetView != null && !isSoftwareRenderer()
-        if (useGlGlass) {
-            AppleLiquidGlassBar(
-                targetView = backdropTargetView,
+        // Software renderers (emulators, SwiftShader) cannot carry backdrop
+        // refraction at frame rate; the Compose fallback keeps the same
+        // material language at a fraction of the draw cost.
+        if (!isSoftwareRenderer()) {
+            IosLiquidGlassBar(
+                backdrop = backdrop,
                 mainItems = mainItems,
                 searchItem = searchItem,
-                isHidden = hideProgress >= 0.99f,
                 modifier = navModifier
             )
         } else {
@@ -256,27 +256,23 @@ fun GlassBottomNavigation(
     }
 }
 
+/**
+ * iOS 26 Liquid Glass tab bar on the kyant backdrop library
+ * (github.com/Kyant0/AndroidLiquidGlass): floating capsule + detached
+ * search orb, selection droplet with real lens refraction, press swell,
+ * drag scrub. Metrics follow Apple's tab bar: 64dp bar, 50dp droplet,
+ * full-radius pill.
+ */
 @Composable
-private fun AppleLiquidGlassBar(
-    targetView: View,
+private fun IosLiquidGlassBar(
+    backdrop: Backdrop,
     mainItems: List<NavItem>,
     searchItem: NavItem,
-    isHidden: Boolean,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val gyroAngleState = LocalGyroAngle.current
-
-    val bleedDp = GlassFloatingNavSpec.DropletBleedDp.dp
-    val totalHeightDp = (GlassFloatingNavSpec.BarHeightDp + GlassFloatingNavSpec.DropletBleedDp * 2).dp
-    val barHeightPx = with(density) { GlassFloatingNavSpec.BarHeightDp.dp.toPx() }
-    val orbDiameterPx = with(density) { GlassFloatingNavSpec.SearchOrbSizeDp.dp.toPx() }
-    val gapPx = with(density) { GlassFloatingNavSpec.SearchOrbGapDp.dp.toPx() }
-    val cornerRadiusPx = with(density) { GlassFloatingNavSpec.BarCornerRadiusDp.dp.toPx() }
-    val innerPadPx = with(density) { GlassFloatingNavSpec.InnerPaddingHorizontalDp.dp.toPx() }
-    val refractionHeightPx = with(density) { GlassFloatingNavSpec.LensHeightDp.dp.toPx() }
-    val refractionAmountPx = with(density) { GlassFloatingNavSpec.LensAmountDp.dp.toPx() }
+    val isDark = com.spytube.app.ui.theme.LocalSpyTubeColors.current.isDark
 
     val selectedMainIndex = mainItems.indexOfFirst { it.isSelected }
     val isSearchSelected = searchItem.isSelected
@@ -303,16 +299,16 @@ private fun AppleLiquidGlassBar(
         lastValidMainIndex = selectedMainIndex
     }
 
-    // Reduced motion: the droplet settles without liquid morphing.
     val reducedMotion = com.spytube.app.ui.theme.rememberReducedMotion()
     val animatedTabPosition by animateFloatAsState(
         targetValue = dragFraction ?: lastValidMainIndex.toFloat(),
         animationSpec = if (reducedMotion) {
             androidx.compose.animation.core.snap()
         } else {
-            spring(dampingRatio = 0.68f, stiffness = 360f)
+            // Apple fluid spring: quick settle with a hint of overshoot.
+            spring(dampingRatio = 0.75f, stiffness = 300f)
         },
-        label = "apple_glass_droplet_pos"
+        label = "ios_glass_droplet_pos"
     )
 
     var prevPosition by remember { mutableFloatStateOf(animatedTabPosition) }
@@ -325,259 +321,255 @@ private fun AppleLiquidGlassBar(
     val dropletActive by animateFloatAsState(
         targetValue = if (selectedMainIndex >= 0 || dragFraction != null || isPressedInCapsule) 1f else 0f,
         animationSpec = tween(220),
-        label = "apple_glass_droplet_active"
+        label = "ios_glass_droplet_active"
     )
     val dropletPress by animateFloatAsState(
         targetValue = if (reducedMotion) 0f else if (dragFraction != null || isPressedInCapsule || tabSwitchPulse) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
-        label = "apple_glass_droplet_press"
-    )
-    val searchActive by animateFloatAsState(
-        targetValue = if (isSearchSelected) 1f else 0f,
-        animationSpec = tween(220),
-        label = "apple_glass_search_active"
+        label = "ios_glass_droplet_press"
     )
 
-    // Light vector biased toward top-left overhead key light while gently tracking gyro tilt
-    val keyLightAngleDeg by remember {
-        derivedStateOf {
-            val tiltRad = Math.toRadians(gyroAngleState.value.toDouble())
-            (-102.0 + cos(tiltRad) * 26.0 + sin(tiltRad) * 10.0).toFloat()
-        }
-    }
-
-    var rowSize by remember { mutableStateOf(IntSize.Zero) }
-    val glassViewHolder = remember { GlassViewHolder() }
-    var tabsBitmapUploaded by remember { mutableStateOf(false) }
-    val overlayGraphicsLayer = rememberGraphicsLayer()
-    var overlayCaptureVersion by remember { mutableIntStateOf(0) }
-    val sizeScope = rememberCoroutineScope()
-    var sizeChangeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
-    LaunchedEffect(selectedMainIndex, isSearchSelected) {
-        overlayCaptureVersion++
-    }
-
-    // Capture crisp white template of all icons + labels once per layout resize; GL handles ink tint + refraction cleanly
-    LaunchedEffect(rowSize, mainItems.size, overlayCaptureVersion) {
-        if (rowSize.width <= 0 || rowSize.height <= 0) return@LaunchedEffect
-        withFrameNanos { }
-        val targetViewSurface = glassViewHolder.view ?: return@LaunchedEffect
-        runCatching {
-            val bmp = overlayGraphicsLayer.toImageBitmap().asAndroidBitmap()
-            if (bmp.width > 0 && bmp.height > 0) {
-                targetViewSurface.updateOverlayBitmap(bmp)
-                tabsBitmapUploaded = true
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            glassViewHolder.view?.release()
-            glassViewHolder.view = null
-        }
-    }
-
-    val capsuleWidthPx = (rowSize.width.toFloat() - orbDiameterPx - gapPx).coerceAtLeast(barHeightPx)
-    val tabsCount = mainItems.size.coerceAtLeast(1)
-    val tabWidthPx = ((capsuleWidthPx - innerPadPx * 2f) / tabsCount).coerceAtLeast(1f)
-    val dropletCenterX = innerPadPx + (animatedTabPosition + 0.5f) * tabWidthPx
-
-    val idleHalfW = tabWidthPx * 0.47f
-    val dragVelocityStretch = (abs(velocity) * 0.60f).coerceIn(0f, 0.24f)
-    val dropletHalfW = idleHalfW * (1f + 0.08f * dropletPress + dragVelocityStretch)
-    val dropletHalfH = with(density) {
-        val restHalf = GlassFloatingNavSpec.ActivePillHeightDp.dp.toPx() * 0.5f
-        val swellHalf = (GlassFloatingNavSpec.BarHeightDp * 0.5f + GlassFloatingNavSpec.DropletBleedDp * 0.72f).dp.toPx()
-        (restHalf + (swellHalf - restHalf) * dropletPress) / (1f + dragVelocityStretch * 0.22f)
-    }
-
-    val currentParams = LiquidNavShaderParams(
-        barHeightPx = barHeightPx,
-        orbDiameterPx = orbDiameterPx,
-        gapPx = gapPx,
-        cornerRadiusPx = cornerRadiusPx,
-        refractionHeightPx = refractionHeightPx,
-        refractionAmountPx = refractionAmountPx,
-        dispersion = GlassFloatingNavSpec.ChromaticDispersion,
-        lightAngleDeg = keyLightAngleDeg,
-        dropletCenterX = dropletCenterX,
-        dropletHalfW = dropletHalfW,
-        dropletHalfH = dropletHalfH,
-        dropletActive = dropletActive,
-        dropletPress = dropletPress,
-        searchSelected = searchActive
+    // Entrance: the bar rises and fades in like the iOS tab bar.
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val enterProgress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(150)
+        } else {
+            spring(dampingRatio = 0.8f, stiffness = 260f)
+        },
+        label = "ios_glass_enter"
     )
 
-    Box(
+    val barFill = if (isDark) Color(0xFF101014).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.28f)
+    val effectiveBarFill = if (android.os.Build.VERSION.SDK_INT < 31) {
+        barFill.copy(alpha = (barFill.alpha + 0.35f).coerceAtMost(0.92f))
+    } else {
+        barFill
+    }
+    val dropletFill = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.05f)
+
+    Row(
         modifier = modifier
-            .height(totalHeightDp)
-            .onSizeChanged { newSize ->
-                if (newSize != rowSize) {
-                    sizeChangeJob?.cancel()
-                    sizeChangeJob = sizeScope.launch {
-                        withFrameNanos { }
-                        if (newSize != rowSize) {
-                            rowSize = newSize
-                            tabsBitmapUploaded = false
-                            overlayCaptureVersion++
-                        }
-                    }
-                }
-            }
-            .drawBehind {
-                // Multi-ring soft ambient contact shadow (no hard circle/capsule step lines)
-                val capW = (size.width - orbDiameterPx - gapPx).coerceAtLeast(barHeightPx)
-                val barTop = bleedDp.toPx()
-                val baseDrop = 3.dp.toPx()
-                val orbBaseCenter = Offset(size.width - orbDiameterPx * 0.5f, size.height * 0.5f + baseDrop)
-                val spreads = floatArrayOf(8f, 5f, 3f, 1.5f)
-                val alphas = floatArrayOf(0.055f, 0.075f, 0.095f, 0.11f)
-                for (i in spreads.indices) {
-                    val s = spreads[i].dp.toPx()
-                    val a = alphas[i]
-                    drawRoundRect(
-                        color = Color.Black.copy(alpha = a),
-                        topLeft = Offset(-s * 0.5f, barTop + baseDrop - s * 0.25f),
-                        size = Size(capW + s, barHeightPx + s),
-                        cornerRadius = CornerRadius(cornerRadiusPx + s * 0.5f, cornerRadiusPx + s * 0.5f)
-                    )
-                    drawCircle(
-                        color = Color.Black.copy(alpha = a),
-                        radius = orbDiameterPx * 0.5f + s * 0.5f,
-                        center = orbBaseCenter.copy(y = orbBaseCenter.y + s * 0.25f)
-                    )
-                }
-            }
+            .height(GlassFloatingNavSpec.BarHeightDp.dp)
+            .graphicsLayer {
+                alpha = enterProgress.coerceIn(0f, 1f)
+                translationY = (1f - enterProgress) * 24.dp.toPx()
+            },
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1. Live GPU OpenGL ES 2.0 Liquid Glass Surface (Dual-SDF + Chromatic Dispersion + Sliding Droplet)
-        AndroidView(
-            factory = { ctx ->
-                AppleLiquidGlassSurfaceView(ctx).apply {
-                    glassViewHolder.view = this
-                    setTargetView(targetView)
-                    updateParams(currentParams)
-                }
-            },
-            update = { view ->
-                glassViewHolder.view = view
-                view.setTargetView(targetView)
-                view.setRenderingPaused(isHidden)
-                view.visibility = if (isHidden) View.INVISIBLE else View.VISIBLE
-                view.updateParams(currentParams)
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // 2. Interactive Hit-Test + Semantics + Glyph Template Capture Row (aligned 1:1 with GL Surface)
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    overlayGraphicsLayer.record {
-                        this@drawWithContent.drawContent()
-                    }
-                    // Render glyphs directly on screen ONLY on frame 0 before the GL shader uploads the template
-                    if (!tabsBitmapUploaded) {
-                        drawLayer(overlayGraphicsLayer)
-                    }
-                },
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = GlassFloatingNavSpec.ShadowElevationDp.dp,
+                    shape = FloatingBarShape,
+                    ambientColor = Color.Transparent,
+                    spotColor = Color.Black.copy(alpha = 0.35f)
+                )
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { FloatingBarShape },
+                    effects = {
+                        vibrancy()
+                        blur(GlassFloatingNavSpec.BackdropBlurRadiusDp.dp.toPx())
+                        lens(
+                            refractionHeight = GlassFloatingNavSpec.LensHeightDp.dp.toPx(),
+                            refractionAmount = GlassFloatingNavSpec.LensAmountDp.dp.toPx(),
+                            depthEffect = true,
+                            chromaticAberration = true
+                        )
+                    },
+                    highlight = { Highlight.Default },
+                    innerShadow = { InnerShadow.Default },
+                    onDrawSurface = { drawRect(effectiveBarFill) }
+                )
+                .clip(FloatingBarShape)
+                .pointerInput(mainItems) {
+                    val count = mainItems.size
+                    if (count <= 0) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val itemWidthPx = size.width.toFloat() / count
+                            dragFraction = (offset.x / itemWidthPx).coerceIn(0f, (count - 1).toFloat())
+                        },
+                        onDragEnd = {
+                            val finalFraction = dragFraction
+                            dragFraction = null
+                            isPressedInCapsule = false
+                            if (finalFraction != null) {
+                                val target = GlassFloatingNavSpec.resolveTargetTabIndex(finalFraction, count)
+                                if (target in mainItems.indices) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    mainItems[target].onClick()
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            dragFraction = null
+                            isPressedInCapsule = false
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val itemWidthPx = size.width.toFloat() / count
+                            val prev = dragFraction ?: lastValidMainIndex.toFloat()
+                            val next = (prev + dragAmount / itemWidthPx).coerceIn(0f, (count - 1).toFloat())
+                            if (prev.roundToInt() != next.roundToInt()) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            dragFraction = next
+                        }
+                    )
+                }
         ) {
-            // Left Floating Capsule Hit & Scrub Container
+            val tabsCount = mainItems.size.coerceAtLeast(1)
+            val tabWidth = maxWidth / tabsCount
+            val dropletWidth = (tabWidth - 10.dp).coerceAtLeast(40.dp)
+            val dropletX = tabWidth * animatedTabPosition + (tabWidth - dropletWidth) / 2
+            val stretch = (abs(velocity) * 0.60f).coerceIn(0f, 0.24f)
+            // Liquid morph: the droplet widens while travelling between
+            // tabs and settles back on arrival.
+            val transit = kotlin.math.sin((animatedTabPosition % 1f) * kotlin.math.PI).toFloat()
+            val morphScaleX = 1f + transit * 0.16f
+
+            // Selection droplet: clearer glass, stronger lens, swells on press.
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(totalHeightDp)
-                    .padding(vertical = bleedDp, horizontal = GlassFloatingNavSpec.InnerPaddingHorizontalDp.dp)
-                    .pointerInput(mainItems) {
-                        val count = mainItems.size
-                        if (count <= 0) return@pointerInput
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                val itemWidthPx = size.width.toFloat() / count
-                                dragFraction = (offset.x / itemWidthPx).coerceIn(0f, (count - 1).toFloat())
-                            },
-                            onDragEnd = {
-                                val finalFraction = dragFraction
-                                dragFraction = null
-                                isPressedInCapsule = false
-                                if (finalFraction != null) {
-                                    val target = GlassFloatingNavSpec.resolveTargetTabIndex(finalFraction, count)
-                                    if (target in mainItems.indices) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        mainItems[target].onClick()
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                dragFraction = null
-                                isPressedInCapsule = false
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                val itemWidthPx = size.width.toFloat() / count
-                                val prev = dragFraction ?: lastValidMainIndex.toFloat()
-                                val next = (prev + dragAmount / itemWidthPx).coerceIn(0f, (count - 1).toFloat())
-                                if (prev.roundToInt() != next.roundToInt()) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                dragFraction = next
-                            }
-                        )
+                    .offset(x = dropletX)
+                    .align(Alignment.CenterStart)
+                    .size(width = dropletWidth, height = GlassFloatingNavSpec.ActivePillHeightDp.dp)
+                    .alpha(dropletActive)
+                    .graphicsLayer {
+                        scaleX = (1f + stretch) * morphScaleX * (1f + 0.05f * dropletPress)
+                        scaleY = (1f + 0.10f * dropletPress) * (1f - transit * 0.05f)
                     }
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { ActiveCapsuleShape },
+                        effects = {
+                            vibrancy()
+                            blur(GlassFloatingNavSpec.ActiveDropletBlurRadiusDp.dp.toPx())
+                            lens(
+                                refractionHeight = 20.dp.toPx(),
+                                refractionAmount = 36.dp.toPx() * (1f + 0.35f * dropletPress),
+                                depthEffect = true,
+                                chromaticAberration = true
+                            )
+                        },
+                        highlight = { Highlight.Default },
+                        onDrawSurface = { drawRect(dropletFill) }
+                    )
+                    .clip(ActiveCapsuleShape)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = GlassFloatingNavSpec.InnerPaddingHorizontalDp.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    mainItems.forEach { item ->
-                        FloatingGlassTabItem(
-                            item = item,
-                            templateMode = true,
-                            onPressedChanged = { pressed -> isPressedInCapsule = pressed },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                mainItems.forEach { item ->
+                    FloatingGlassTabItem(
+                        item = item,
+                        templateMode = false,
+                        onPressedChanged = { pressed -> isPressedInCapsule = pressed },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.width(GlassFloatingNavSpec.SearchOrbGapDp.dp))
+        Spacer(modifier = Modifier.width(GlassFloatingNavSpec.SearchOrbGapDp.dp))
 
-            // Right Detached Circular Search Orb Hit Target
-            Box(
-                modifier = Modifier
-                    .size(width = GlassFloatingNavSpec.SearchOrbSizeDp.dp, height = totalHeightDp)
-                    .semantics(mergeDescendants = true) {}
-                    .focusRing(CircleShape)
-                    .clip(CircleShape)
-                    .selectable(
-                        selected = searchItem.isSelected,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Tab
-                    ) {
-                        if (!searchItem.isSelected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        searchItem.onClick()
+        // Detached circular search orb, same glass as the capsule.
+        val orbInteraction = remember { MutableInteractionSource() }
+        val orbPressed by orbInteraction.collectIsPressedAsState()
+        val orbScale by animateFloatAsState(
+            targetValue = if (orbPressed) 0.94f else 1f,
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
+            label = "ios_glass_orb_scale"
+        )
+        Box(
+            modifier = Modifier
+                .size(GlassFloatingNavSpec.SearchOrbSizeDp.dp)
+                .graphicsLayer { scaleX = orbScale; scaleY = orbScale }
+                .shadow(
+                    elevation = GlassFloatingNavSpec.ShadowElevationDp.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Transparent,
+                    spotColor = Color.Black.copy(alpha = 0.35f)
+                )
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { CircleShape },
+                    effects = {
+                        vibrancy()
+                        blur(GlassFloatingNavSpec.BackdropBlurRadiusDp.dp.toPx())
+                        lens(
+                            refractionHeight = GlassFloatingNavSpec.LensHeightDp.dp.toPx(),
+                            refractionAmount = GlassFloatingNavSpec.LensAmountDp.dp.toPx(),
+                            depthEffect = true,
+                            chromaticAberration = true
+                        )
                     },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = searchItem.icon,
-                    contentDescription = searchItem.title,
-                    tint = Color.White,
-                    modifier = Modifier.size(25.dp)
+                    highlight = { Highlight.Default },
+                    innerShadow = { InnerShadow.Default },
+                    onDrawSurface = { drawRect(effectiveBarFill) }
+                )
+                .clip(CircleShape)
+                .semantics(mergeDescendants = true) {}
+                .focusRing(CircleShape)
+                .selectable(
+                    selected = searchItem.isSelected,
+                    interactionSource = orbInteraction,
+                    indication = null,
+                    role = Role.Tab
+                ) { searchItem.onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (isSearchSelected) {
+                var orbDropletIn by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { orbDropletIn = true }
+                val orbDropletScale by animateFloatAsState(
+                    targetValue = if (orbDropletIn) 1f else 0.8f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f),
+                    label = "ios_glass_orb_droplet"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(GlassFloatingNavSpec.ActivePillHeightDp.dp)
+                        .graphicsLayer { scaleX = orbDropletScale; scaleY = orbDropletScale }
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { CircleShape },
+                            effects = {
+                                vibrancy()
+                                blur(GlassFloatingNavSpec.ActiveDropletBlurRadiusDp.dp.toPx())
+                                lens(
+                                    refractionHeight = 20.dp.toPx(),
+                                    refractionAmount = 36.dp.toPx(),
+                                    depthEffect = true,
+                                    chromaticAberration = true
+                                )
+                            },
+                            highlight = { Highlight.Default },
+                            onDrawSurface = { drawRect(dropletFill) }
+                        )
+                        .clip(CircleShape)
                 )
             }
+            Icon(
+                imageVector = searchItem.icon,
+                contentDescription = searchItem.title,
+                tint = if (searchItem.isSelected) ActiveInkColor else InactiveInkColor,
+                modifier = Modifier.size(25.dp)
+            )
         }
     }
 }
-
-// ── Fallback Compose Glass Bar (Used cleanly in Previews / Isolated Composition) ──
 
 @Composable
 private fun ComposeFallbackGlassBar(
@@ -704,6 +696,20 @@ private fun FloatingGlassTabItem(
 
     val (iconScale, yOffset) = rememberIconCalibration(item.title)
 
+    // Selection pop: the newly selected symbol bounces like an SF Symbol.
+    var popped by remember { mutableStateOf(false) }
+    LaunchedEffect(isSelected) {
+        if (isSelected) {
+            popped = true
+        }
+    }
+    val selectionPop by animateFloatAsState(
+        targetValue = if (popped) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 500f),
+        label = "nav_selection_pop"
+    )
+    val popScale = 1f + 0.14f * (1f - selectionPop) * if (isSelected) 1f else 0f
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -740,8 +746,8 @@ private fun FloatingGlassTabItem(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            scaleX = iconScale * popScale
+                            scaleY = iconScale * popScale
                             translationY = yOffset * density
                         }
                 )
@@ -823,49 +829,4 @@ private fun rememberIconCalibration(title: String): Pair<Float, Float> = when (t
     "Offline" -> 1.1f to -0.2f
     "Search" -> 1.02f to 0f
     else -> 1.0f to 0f
-}
-
-/**
- * Mounts [backdropTargetView] as Child 0 (full bleed) and [navOverlayView] as sibling Child 1
- * (bottom-aligned overlay) inside a non-clipping [FrameLayout], broadcasting unconsumed window &
- * IME insets to every child so sibling backdrop capture stays free of self-capture feedback.
- */
-fun buildLiquidGlassOverlayHost(
-    context: android.content.Context,
-    backdropTargetView: View,
-    navOverlayView: View
-): FrameLayout {
-    val root = FrameLayout(context).apply {
-        clipChildren = false
-        clipToPadding = false
-    }
-    (backdropTargetView.parent as? ViewGroup)?.removeView(backdropTargetView)
-    (navOverlayView.parent as? ViewGroup)?.removeView(navOverlayView)
-
-    root.addView(
-        backdropTargetView,
-        FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-    )
-    root.addView(
-        navOverlayView,
-        FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        )
-    )
-
-    ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-        for (i in 0 until root.childCount) {
-            ViewCompat.dispatchApplyWindowInsets(
-                root.getChildAt(i),
-                WindowInsetsCompat.Builder(insets).build()
-            )
-        }
-        insets
-    }
-    return root
 }

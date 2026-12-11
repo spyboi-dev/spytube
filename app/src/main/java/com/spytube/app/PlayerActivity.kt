@@ -327,6 +327,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // iOS full-screen cover: slide up.
+        @Suppress("DEPRECATION") overridePendingTransition(R.anim.ios_cover_in, R.anim.ios_cover_out)
         enableEdgeToEdge()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         setupImmersiveFullscreen()
@@ -2846,14 +2848,16 @@ fun NetflixPlayerScreen(
 
                     Spacer(Modifier.height(1.dp))
 
-                    // Bottom action bar: equal slots so no label can wrap
-                    // or squeeze out on narrow landscape widths.
-                    val barWidthDp = LocalConfiguration.current.screenWidthDp
-                    val compactLabels = barWidthDp < 760
+                    // Netflix Reference Bottom Action Bar: Centered in the middle horizontally
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         val resizeLabel = when (resizeMode) {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
                             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
@@ -2862,7 +2866,6 @@ fun NetflixPlayerScreen(
                         BottomAction(
                             icon = Icons.Default.Fullscreen,
                             label = resizeLabel,
-                            modifier = Modifier.weight(1f),
                             onClick = {
                                 resizeMode = when (resizeMode) {
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -2874,9 +2877,8 @@ fun NetflixPlayerScreen(
 
                         BottomAction(
                             icon = Icons.Default.Speed,
-                            label = if (compactLabels) "Speed" else if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
+                            label = if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
                             isActive = sheet == SheetType.Speed,
-                            modifier = Modifier.weight(1f),
                             onClick = {
                                 controlsVisible = true
                                 sheet = SheetType.Speed
@@ -2887,7 +2889,6 @@ fun NetflixPlayerScreen(
                             icon = Icons.Default.HighQuality,
                             label = formatQualityButtonLabel(selectedQuality),
                             isActive = sheet == SheetType.Quality,
-                            modifier = Modifier.weight(1f),
                             onClick = {
                                 if (isCasting) {
                                     android.widget.Toast.makeText(context, "Quality is set by the TV while casting", android.widget.Toast.LENGTH_SHORT).show()
@@ -2901,10 +2902,9 @@ fun NetflixPlayerScreen(
                         if (isTv) {
                             BottomAction(
                                 icon = Icons.Default.Layers,
-                                label = if (compactLabels) "Eps" else "Episodes",
+                                label = "Episodes",
                                 isActive = sheet == SheetType.Episodes,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
+                                    onClick = {
                                     controlsVisible = true
                                     sheet = SheetType.Episodes
                                 }
@@ -2913,9 +2913,8 @@ fun NetflixPlayerScreen(
 
                         BottomAction(
                             icon = Icons.Default.Subtitles,
-                            label = if (compactLabels) "Audio" else "Audio & Subtitles",
+                            label = "Audio & Subtitles",
                             isActive = sheet == SheetType.AudioSubtitles,
-                            modifier = Modifier.weight(1.4f),
                             onClick = {
                                 if (isCasting) {
                                     android.widget.Toast.makeText(context, "Audio and subtitles are set by the TV while casting", android.widget.Toast.LENGTH_SHORT).show()
@@ -2929,10 +2928,10 @@ fun NetflixPlayerScreen(
                         if (isTv) {
                             BottomAction(
                                 icon = Icons.Default.SkipNext,
-                                label = if (compactLabels) "Next" else "Next Episode",
-                                modifier = Modifier.weight(1.2f),
+                                label = "Next",
                                 onClick = { playNextEpisode() }
                             )
+                        }
                         }
                     }
                 }
@@ -3312,8 +3311,16 @@ private fun GlassWindow(
         )
 
         Column(
-            modifier = Modifier.padding(20.dp)
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 20.dp)
         ) {
+            // iOS sheet grabber
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = 36.dp, height = 5.dp)
+                    .background(Color.White.copy(alpha = 0.30f), RoundedCornerShape(3.dp))
+            )
+            Spacer(Modifier.height(12.dp))
             // Header Row
             Row(
                 Modifier.fillMaxWidth(),

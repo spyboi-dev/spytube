@@ -602,9 +602,9 @@ object NxShaExtractor {
         }
 
         // MovieBox provider: signed BFF search + play-info (DASH/MP4 with
-        // per-source CDN headers). Races alongside the scrapers; its sources
-        // merge into the quality list and can win the primary slot when the
-        // scrapers have not dispatched yet.
+        // per-source CDN headers). Merge-only: sources join the quality list
+        // and the race-end fallback, but never preempt the scraper primary.
+        // A bad MovieBox stream must not break playback that already works.
         val movieBoxJob = detachedScope.launch {
             if (context == null || title.isNullOrBlank()) return@launch
             if (!ProviderSettings.isEnabled(context, ProviderSettings.MOVIEBOX)) return@launch
@@ -635,20 +635,6 @@ object NxShaExtractor {
                     allSourcesCollected.addAll(mbSources)
                     if (cacheKey != null) mergeIntoCache(cacheKey, mbSources, emptyList())
                     onMoreSources?.invoke(mbSources)
-                    if (hasDispatchedPrimary.compareAndSet(false, true)) {
-                        val best = mbSources.firstOrNull { it.language == "Hindi" && it.quality == "1080p" }
-                            ?: mbSources.firstOrNull { it.language == "Hindi" }
-                            ?: mbSources.firstOrNull { it.quality == "1080p" }
-                            ?: mbSources.first()
-                        resultChannel.trySend(
-                            StreamResult(
-                                primarySource = best,
-                                allSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(allSourcesCollected.toList()),
-                                headers = best.headers,
-                                subtitles = allSubtitlesCollected.toList().distinctBy { it.url }
-                            )
-                        )
-                    }
                     // Captions ride along when the subject exposes them.
                     try {
                         val caps = MovieBoxClient.fetchCaptions(
@@ -800,8 +786,23 @@ object NxShaExtractor {
             )
             fastResult.copy(allSources = combinedSources, subtitles = combinedSubs)
         } else {
-            // Fallback to spytube.in API if direct extraction failed on user's ISP
-            fetchFromSpyTubeWebApi(tmdbId, type, season, episode)
+            // Merge-only providers (MovieBox) may be the only sources left.
+            val collected = PlaybackSourcePolicy.mergeAndDeduplicateSources(allSourcesCollected.toList())
+            val collectedBest = collected.firstOrNull { it.language == "Hindi" && it.quality == "1080p" }
+                ?: collected.firstOrNull { it.language == "Hindi" }
+                ?: collected.firstOrNull { it.quality == "1080p" }
+                ?: collected.firstOrNull()
+            if (collectedBest != null) {
+                StreamResult(
+                    primarySource = collectedBest,
+                    allSources = collected,
+                    headers = collectedBest.headers,
+                    subtitles = allSubtitlesCollected.toList().distinctBy { it.url }
+                )
+            } else {
+                // Fallback to spytube.in API if direct extraction failed on user's ISP
+                fetchFromSpyTubeWebApi(tmdbId, type, season, episode)
+            }
         }
     }
 

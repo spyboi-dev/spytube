@@ -49,11 +49,9 @@ import com.spytube.app.models.UpdateManager
 import com.spytube.app.models.WatchHistoryManager
 import com.spytube.app.ui.components.GlassBottomNavigation
 import com.spytube.app.ui.components.GlassMaterial
-import com.spytube.app.ui.components.LocalBackdropTargetView
 import com.spytube.app.ui.components.LocalGyroAngle
 import com.spytube.app.ui.components.NavItem
 import com.spytube.app.ui.components.WelcomeDialogOverlay
-import com.spytube.app.ui.components.buildLiquidGlassOverlayHost
 import com.spytube.app.ui.components.rememberGyroAngle
 import com.spytube.app.ui.components.safeGlass
 import com.spytube.app.ui.components.safeLayerBackdrop
@@ -123,7 +121,7 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AppNavHost(
                             backdrop = sharedBackdrop,
-                            showFloatingNav = false,
+                            showFloatingNav = !(isWelcomeVisible || (showUpdateDialog && updateInfo != null)),
                             onWelcomeVisibilityChange = { isWelcomeVisible = it },
                             onMediaClick = { mediaItem ->
                                 val intent = Intent(this@MainActivity, DetailActivity::class.java)
@@ -166,38 +164,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val navOverlayComposeView = ComposeView(this).apply {
-            consumeWindowInsets = false
-            clipChildren = false
-            clipToPadding = false
-            setContent {
-                val currentTab by GlobalNavState.currentTab.collectAsState()
-                val hideForModal = isModalOverlayVisible.value
-                val navBackdrop = rememberLayerBackdrop()
-                if (!hideForModal) {
-                    CompositionLocalProvider(
-                        LocalGyroAngle provides sharedGyroAngle.value,
-                        LocalBackdropTargetView provides contentComposeView
-                    ) {
-                        SpyTubeTheme {
-                            SpyTubeFloatingBottomNav(
-                                backdrop = navBackdrop,
-                                currentTab = currentTab,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        setContentView(
-            buildLiquidGlassOverlayHost(
-                context = this,
-                backdropTargetView = contentComposeView,
-                navOverlayView = navOverlayComposeView
-            )
-        )
+        setContentView(contentComposeView)
     }
 
     @Suppress("DEPRECATION")
@@ -532,13 +499,13 @@ fun AppNavHost(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(120.dp)
+                    .height(72.dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(
                                 Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
                             )
                         )
                     )

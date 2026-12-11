@@ -55,6 +55,8 @@ public class DetailActivity extends AppCompatActivity {
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
                 androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES);
         super.onCreate(savedInstanceState);
+        // iOS navigation push: slide in from the trailing edge.
+        overridePendingTransition(R.anim.ios_push_in, R.anim.ios_push_out);
 
         // Native layout directly; the XML back pill is the only chrome here
         android.view.View nativeRoot = getLayoutInflater().inflate(R.layout.activity_detail, null);
@@ -113,7 +115,10 @@ public class DetailActivity extends AppCompatActivity {
         androidx.core.widget.NestedScrollView detailScroll = findViewById(R.id.detail_scroll);
         ImageView btnBack = findViewById(R.id.btn_back);
         if (btnBack != null) {
-            btnBack.setOnClickListener(v -> finish());
+            btnBack.setOnClickListener(v -> {
+                finish();
+                overridePendingTransition(R.anim.ios_pop_in, R.anim.ios_pop_out);
+            });
         }
         if (heroTopBar != null) {
             final int padH = dpToPx(16);

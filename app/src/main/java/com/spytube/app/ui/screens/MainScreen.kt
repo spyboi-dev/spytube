@@ -463,12 +463,20 @@ private fun FeedSectionHeader(
                 .padding(horizontal = SpyTubeSpacing.md),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "See All",
-                color = colors.accentRedText,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "See All",
+                    color = colors.accentRedText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "›",
+                    color = colors.accentRedText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }

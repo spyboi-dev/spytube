@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.spytube.app.models.HiCineDownloadLink
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -103,8 +104,21 @@ object MovieBoxClient {
             val matched = matchSubjects(subjects, title, year, isTv, preferHindi)
             val out = mutableListOf<MbStream>()
             for (subject in matched.take(2)) {
-                val streams = playInfoStreams(context, subject, season ?: 0, episode ?: 0)
-                out.addAll(streams)
+                // Upstream joins three sources concurrently: play-info
+                // (DASH/MP4, often restricted to placeholder clips now),
+                // subject detector links, and resource files with
+                // resource-position recovery.
+                val se = season ?: 0
+                val ep = episode ?: 0
+                val joined = kotlinx.coroutines.coroutineScope {
+                    val playInfo = async { playInfoStreams(context, subject, se, ep) }
+                    val detector = async { detectorStreams(context, subject, se, ep) }
+                    val resources = async { resourceStreams(context, subject, se, ep) }
+                    Triple(playInfo.await(), detector.await(), resources.await())
+                }
+                out.addAll(joined.first)
+                out.addAll(joined.second)
+                out.addAll(joined.third)
                 if (out.isNotEmpty() && subject === matched.first()) {
                     // First (preferred-language) subject wins; second subject
                     // only fills gaps when the first returns nothing.
@@ -129,11 +143,19 @@ object MovieBoxClient {
             val subjects = searchSubjects(context, title)
             val subject = matchSubjects(subjects, title, year, isTv, preferHindi).firstOrNull()
                 ?: return@withContext emptyList()
+            val out = mutableListOf<HiCineDownloadLink>()
             val items = resourceItems(context, subject.id, season ?: 0, episode ?: 0)
-            items.mapNotNull { item ->
-                val rel = resourceItemToLink(item, subject, season ?: 0, episode ?: 0)
-                rel
+            for (item in items) {
+                val usable = usableResourceItem(context, subject.id, item, season ?: 0, episode ?: 0)
+                    ?: continue
+                resourceItemToLink(usable, subject, season ?: 0, episode ?: 0)?.let { out.add(it) }
             }
+            // Detector links carry signed MP4s for movies whose resource
+            // listing only holds placeholder clips.
+            for (item in detectorItems(context, subject, season ?: 0, episode ?: 0)) {
+                resourceItemToLink(item, subject, season ?: 0, episode ?: 0)?.let { out.add(it) }
+            }
+            out.distinctBy { it.workerUrl.substringBefore('?') }
         }.onFailure { Log.w(TAG, "fetchDownloadLinks failed: ${it.message}") }
             .getOrDefault(emptyList())
     }
@@ -355,15 +377,172 @@ object MovieBoxClient {
         season: Int,
         episode: Int
     ): List<JSONObject> {
+        // Episodes use resource/v2 scoped to the exact episode; movies use
+        // the plain resource listing (upstream episode_resource_path).
         val path = if (season == 0 && episode == 0) {
             "/wefeed-mobile-bff/subject-api/resource?subjectId=$subjectId&page=1&perPage=20"
         } else {
-            "/wefeed-mobile-bff/subject-api/resource?subjectId=$subjectId&se=$season&ep=$episode&page=1&perPage=20"
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$subjectId&page=1&perPage=20" +
+                "&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution=0" +
+                "&se=$season&epFrom=$episode&epTo=$episode&isVip=true"
         }
         val resp = request(context, "GET", path, null) ?: return emptyList()
         val data = resp.optJSONObject("data") ?: resp
         val list = data.optJSONArray("list") ?: return emptyList()
         return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+    }
+
+    // ------------------------------------------- detector + recovery paths
+
+    private suspend fun detectorItems(
+        context: Context,
+        subject: Subject,
+        season: Int,
+        episode: Int
+    ): List<JSONObject> {
+        val resp = request(
+            context, "GET",
+            "/wefeed-mobile-bff/subject-api/get?subjectId=${subject.id}", null
+        ) ?: return emptyList()
+        val data = resp.optJSONObject("data") ?: resp
+        val detectors = data.optJSONArray("resourceDetectors") ?: return emptyList()
+        val title = data.optString("title")
+        val items = mutableListOf<JSONObject>()
+        for (i in 0 until detectors.length()) {
+            val detector = detectors.optJSONObject(i) ?: continue
+            val list = detector.optJSONArray("resolutionList")
+            if (list != null && list.length() > 0) {
+                for (j in 0 until list.length()) {
+                    list.optJSONObject(j)?.let { items.add(it) }
+                }
+                continue
+            }
+            val downloadUrl = detector.optString("downloadUrl")
+            if (!downloadUrl.startsWith("http")) continue
+            val item = JSONObject()
+                .put("title", title)
+                .put("resourceLink", downloadUrl)
+                .put("se", 0)
+                .put("ep", 0)
+            for (key in listOf("codecName", "resourceId", "uploadBy")) {
+                if (detector.has(key)) item.put(key, detector.opt(key))
+            }
+            if (detector.has("firstSize")) item.put("size", detector.opt("firstSize"))
+            resolutionFromSourceLink(detector.optString("resourceLink"))?.let {
+                item.put("resolution", it)
+            }
+            items.add(item)
+        }
+        return items.filter { item ->
+            item.optInt("se", 0) == season && item.optInt("ep", 0) == episode
+        }
+    }
+
+    private fun resolutionFromSourceLink(link: String): Int? {
+        val upper = link.uppercase(Locale.ROOT)
+        val match = Regex("(\\d{3,4})P").find(upper) ?: return null
+        return match.groupValues[1].toIntOrNull()
+    }
+
+    private suspend fun detectorStreams(
+        context: Context,
+        subject: Subject,
+        season: Int,
+        episode: Int
+    ): List<MbStream> = detectorItems(context, subject, season, episode)
+        .mapNotNull { resourceItemToStream(it, subject) }
+
+    private suspend fun resourceStreams(
+        context: Context,
+        subject: Subject,
+        season: Int,
+        episode: Int
+    ): List<MbStream> {
+        val out = mutableListOf<MbStream>()
+        for (item in resourceItems(context, subject.id, season, episode)) {
+            val usable = usableResourceItem(context, subject.id, item, season, episode)
+                ?: continue
+            resourceItemToStream(usable, subject)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /**
+     * Returns the item with a playable link, recovering placeholder
+     * (deprecation-notice) links through resource-position/v2 the way
+     * upstream does: same resourceId and episode, genuine signed MP4.
+     */
+    private suspend fun usableResourceItem(
+        context: Context,
+        subjectId: String,
+        item: JSONObject,
+        season: Int,
+        episode: Int
+    ): JSONObject? {
+        val se = item.optInt("se", 0)
+        val ep = item.optInt("ep", 0)
+        if ((season != 0 || episode != 0) && (se != season || ep != episode)) return null
+        val url = item.optString("resourceLink").ifBlank { item.optString("url") }
+        if (url.startsWith("http") && !isDeprecationNotice(url)) return item
+        if (!isDeprecationNotice(url)) return null
+        val resourceId = item.optString("resourceId").ifBlank { item.optString("id") }
+        if (resourceId.isBlank()) return null
+        return recoverResourceItem(context, subjectId, resourceId, url, se, ep)
+    }
+
+    private suspend fun recoverResourceItem(
+        context: Context,
+        subjectId: String,
+        resourceId: String,
+        failedUrl: String,
+        season: Int,
+        episode: Int
+    ): JSONObject? {
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        val path = "/wefeed-mobile-bff/subject-api/resource-position/v2" +
+            "?subjectId=${enc(subjectId)}&resourceId=${enc(resourceId)}" +
+            "&failUrl=${enc(failedUrl)}&failCode=404&resourceNum=0&isVip=true"
+        val resp = request(context, "GET", path, null) ?: return null
+        val data = resp.optJSONObject("data") ?: resp
+        val list = data.optJSONArray("list") ?: return null
+        for (i in 0 until list.length()) {
+            val candidate = list.optJSONObject(i) ?: continue
+            val candidateId = candidate.optString("resourceId")
+                .ifBlank { candidate.optString("id") }
+            if (candidateId != resourceId) continue
+            if (candidate.optInt("se", 0) != season || candidate.optInt("ep", 0) != episode) continue
+            val url = candidate.optString("resourceLink").ifBlank { candidate.optString("url") }
+            if (!url.startsWith("http") || isDeprecationNotice(url)) continue
+            return candidate
+        }
+        return null
+    }
+
+    private fun resourceItemToStream(item: JSONObject, subject: Subject): MbStream? {
+        val url = item.optString("resourceLink").ifBlank { item.optString("url") }
+        if (!url.startsWith("http") || isDeprecationNotice(url)) return null
+        val resolution = item.optInt("resolution", 0)
+        val quality = when {
+            resolution >= 2160 -> "2160p (4K)"
+            resolution >= 1440 -> "1440p"
+            resolution >= 1080 -> "1080p"
+            resolution >= 720 -> "720p"
+            resolution >= 480 -> "480p"
+            resolution > 0 -> "${resolution}p"
+            else -> "1080p"
+        }
+        return MbStream(
+            url = url,
+            isDash = false,
+            quality = quality,
+            language = languageTagOf(subject) ?: "English",
+            // Signed direct MP4: no DASH Referer (upstream strips it to
+            // avoid CDN 429 throttling).
+            headers = mapOf("User-Agent" to deviceProfile.userAgent),
+            sizeBytes = item.optLong("size", 0L).takeIf { it > 0 },
+            resourceId = item.optString("resourceId").ifBlank { item.optString("id") }
+                .ifBlank { null }
+        )
     }
 
     private suspend fun resourceItemToLink(
@@ -407,17 +586,27 @@ object MovieBoxClient {
 
     private fun parseCaptions(payload: JSONObject): List<NxShaExtractor.Subtitle> {
         val data = payload.optJSONObject("data") ?: payload
-        val arr = data.optJSONArray("captions")
+        // Upstream reads extCaptions; the old captions/list keys never
+        // matched, so MovieBox captions always came back empty.
+        val arr = data.optJSONArray("extCaptions")
+            ?: payload.optJSONArray("extCaptions")
+            ?: data.optJSONArray("captions")
             ?: data.optJSONArray("list")
             ?: payload.optJSONArray("captions")
             ?: return emptyList()
         val out = mutableListOf<NxShaExtractor.Subtitle>()
+        val seen = mutableSetOf<String>()
         for (i in 0 until arr.length()) {
             val c = arr.optJSONObject(i) ?: continue
             val url = c.optString("url").ifBlank { c.optString("link") }
             if (!url.startsWith("http")) continue
+            if (url.contains("aa348f2541d13ffe")) continue
+            val size = c.optLong("size", 0L)
+            if (size in 1..50) continue
             val lang = c.optString("lan").ifBlank { c.optString("language") }.ifBlank { "en" }
             val label = c.optString("lanName").ifBlank { c.optString("name") }.ifBlank { lang }
+            if (label.equals("in", ignoreCase = true) && size <= 100) continue
+            if (!seen.add(url)) continue
             out.add(NxShaExtractor.Subtitle(url = url, lang = lang, label = label))
         }
         return out
@@ -426,8 +615,17 @@ object MovieBoxClient {
     // -------------------------------------------------------- DASH manifest
 
     private fun isDeprecationNotice(url: String): Boolean {
+        // Upstream placeholder detection: known notice hashes, /notice.mp4,
+        // and macdn "other" clips. The old "deprecat"/"placeholder" wording
+        // check missed real notice URLs, so placeholder clips could be
+        // offered as playable streams.
         val lower = url.lowercase(Locale.ROOT)
-        return lower.contains("deprecat") || lower.contains("notice") && lower.contains("placeholder")
+        return lower.contains("1c7de0bd3393702d9191801f15f88f8d") ||
+            lower.contains("9a0461bc39da389663bf3dbb17091d3f") ||
+            lower.contains("b164fbfb4347792950bdfbfb563d39d9") ||
+            lower.contains("/notice.mp4") ||
+            (lower.contains("macdn.aoneroom.com") && lower.contains("/other/")) ||
+            lower.contains("deprecat")
     }
 
     private fun toDashMpd(raw: String): String? {

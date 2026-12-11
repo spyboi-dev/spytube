@@ -266,7 +266,7 @@ private fun BottomSearchBar(
             .padding(horizontal = SpyTubeSpacing.lg)
             .padding(top = SpyTubeSpacing.md, bottom = SpyTubeSpacing.sm)
             .offset(y = -navLift)
-            .heightIn(min = 52.dp)
+            .height(52.dp)
             .shadow(
                 elevation = 16.dp,
                 shape = SpyTubeRadius.pill,
