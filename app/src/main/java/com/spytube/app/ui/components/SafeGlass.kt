@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -27,6 +28,7 @@ import com.spytube.app.ui.theme.SpyTubeRadius
 
 enum class GlassMaterial(
     val surfaceColor: Color,
+    val lightSurfaceColor: Color,
     val blurRadius: Dp,
     val lensHeight: Dp,
     val lensAmount: Dp,
@@ -36,8 +38,22 @@ enum class GlassMaterial(
     val useHighlight: Boolean,
     val useInnerShadow: Boolean
 ) {
+    // Clear variant: controls over photos and video (Apple HIG, Materials).
+    Clear(
+        surfaceColor = Color(0xFF0A0A0E).copy(alpha = 0.28f),
+        lightSurfaceColor = Color(0xFFFFFFFF).copy(alpha = 0.32f),
+        blurRadius = 12.dp,
+        lensHeight = 20.dp,
+        lensAmount = 36.dp,
+        useVibrancy = true,
+        useChromaticAberration = true,
+        useSpherical = true,
+        useHighlight = true,
+        useInnerShadow = false
+    ),
     Thin(
         surfaceColor = Color(0xFF141418).copy(alpha = 0.40f),
+        lightSurfaceColor = Color(0xFFFFFFFF).copy(alpha = 0.45f),
         blurRadius = 16.dp,
         lensHeight = 16.dp,
         lensAmount = 24.dp,
@@ -49,6 +65,7 @@ enum class GlassMaterial(
     ),
     Chrome(
         surfaceColor = Color(0xFF0A0A0A).copy(alpha = 0.55f),
+        lightSurfaceColor = Color(0xFFFFFFFF).copy(alpha = 0.62f),
         blurRadius = 24.dp,
         lensHeight = 24.dp,
         lensAmount = 48.dp,
@@ -60,6 +77,7 @@ enum class GlassMaterial(
     ),
     Sheet(
         surfaceColor = Color(0xFF0F0F12).copy(alpha = 0.65f),
+        lightSurfaceColor = Color(0xFFFFFFFF).copy(alpha = 0.72f),
         blurRadius = 24.dp,
         lensHeight = 24.dp,
         lensAmount = 48.dp,
@@ -78,7 +96,7 @@ fun Modifier.safeGlass(
     width: Dp? = null,
     height: Dp? = null,
     material: GlassMaterial = GlassMaterial.Chrome,
-    surfaceColor: Color = material.surfaceColor,
+    surfaceColor: Color? = null,
     surfaceBrush: Brush? = null,
     blurRadius: Dp = material.blurRadius,
     lensHeight: Dp = material.lensHeight,
@@ -87,12 +105,30 @@ fun Modifier.safeGlass(
     innerShadow: (() -> InnerShadow?)? = null,
     convexScale: Float = 1f,
     parallaxOffset: Offset = Offset.Zero,
+    pressed: Boolean = false,
     drawSurface: (DrawScope.() -> Unit)? = null,
     onDrawSurface: () -> Unit = {}
 ): Modifier {
     val defaultHighlight = if (material.useHighlight) Highlight.Default else null
     val defaultInnerShadow = if (material.useInnerShadow) InnerShadow.Default else null
     val hasOpticalTransform = convexScale != 1f || parallaxOffset != Offset.Zero
+    val isDark = com.spytube.app.ui.theme.LocalSpyTubeColors.current.isDark
+    val resolvedSurface = surfaceColor ?: if (isDark) material.surfaceColor else material.lightSurfaceColor
+    // Below API 31 the backdrop cannot blur; raise fill opacity so labels stay legible.
+    val effectiveSurface = if (Build.VERSION.SDK_INT < 31) {
+        resolvedSurface.copy(alpha = (resolvedSurface.alpha + 0.35f).coerceAtMost(0.92f))
+    } else {
+        resolvedSurface
+    }
+    // Interactive glass: refraction strengthens under touch (Apple glass .interactive()).
+    val pressBoost by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 1.35f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.62f,
+            stiffness = 380f
+        ),
+        label = "glassPressBoost"
+    )
 
     return this
         .then(if (width != null) Modifier.width(width) else Modifier)
@@ -108,7 +144,7 @@ fun Modifier.safeGlass(
                 blur(blurRadius.toPx())
                 lens(
                     refractionHeight = lensHeight.toPx(),
-                    refractionAmount = lensAmount.toPx(),
+                    refractionAmount = lensAmount.toPx() * pressBoost,
                     depthEffect = material.useSpherical,
                     chromaticAberration = material.useChromaticAberration
                 )
@@ -135,7 +171,7 @@ fun Modifier.safeGlass(
                 if (surfaceBrush != null) {
                     drawRect(brush = surfaceBrush)
                 } else {
-                    drawRect(surfaceColor)
+                    drawRect(effectiveSurface)
                 }
                 drawSurface?.invoke(this)
                 onDrawSurface()

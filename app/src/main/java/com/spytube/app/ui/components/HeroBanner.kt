@@ -103,10 +103,10 @@ fun HeroBanner(
     // exploration is on, so the page never flips under the user's hands.
     val playInteraction = remember { MutableInteractionSource() }
     val listInteraction = remember { MutableInteractionSource() }
-    val infoInteraction = remember { MutableInteractionSource() }
-    val playPressed by playInteraction.collectIsPressedAsState()
     val listPressed by listInteraction.collectIsPressedAsState()
+    val infoInteraction = remember { MutableInteractionSource() }
     val infoPressed by infoInteraction.collectIsPressedAsState()
+    val playPressed by playInteraction.collectIsPressedAsState()
     val playFocused by playInteraction.collectIsFocusedAsState()
     val listFocused by listInteraction.collectIsFocusedAsState()
     val infoFocused by infoInteraction.collectIsFocusedAsState()
@@ -372,7 +372,8 @@ fun HeroBanner(
                         .safeGlass(
                             backdrop = heroBackdrop,
                             shape = CircleShape,
-                            material = GlassMaterial.Chrome
+                            material = GlassMaterial.Clear,
+                            pressed = listPressed
                         )
                         .clip(CircleShape)
                         .clickable(
@@ -409,7 +410,8 @@ fun HeroBanner(
                         .safeGlass(
                             backdrop = heroBackdrop,
                             shape = CircleShape,
-                            material = GlassMaterial.Chrome
+                            material = GlassMaterial.Clear,
+                            pressed = infoPressed
                         )
                         .clip(CircleShape)
                         .clickable(

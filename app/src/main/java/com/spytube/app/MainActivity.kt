@@ -28,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -525,6 +526,23 @@ fun AppNavHost(
         key(currentTab) { TabLayer(currentTab, selected = true) }
 
         if (showFloatingNav) {
+            // Scroll edge effect: content fades where it meets the glass bar
+            // instead of colliding with it (Apple HIG, Layout > Visual hierarchy).
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(120.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+            )
             SpyTubeFloatingBottomNav(
                 backdrop = backdrop,
                 currentTab = currentTab,

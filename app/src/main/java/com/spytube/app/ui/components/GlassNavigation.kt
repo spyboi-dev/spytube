@@ -287,9 +287,15 @@ private fun AppleLiquidGlassBar(
         lastValidMainIndex = selectedMainIndex
     }
 
+    // Reduced motion: the droplet settles without liquid morphing.
+    val reducedMotion = com.spytube.app.ui.theme.rememberReducedMotion()
     val animatedTabPosition by animateFloatAsState(
         targetValue = dragFraction ?: lastValidMainIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 0.68f, stiffness = 360f)
+        },
         label = "apple_glass_droplet_pos"
     )
 
@@ -306,7 +312,7 @@ private fun AppleLiquidGlassBar(
         label = "apple_glass_droplet_active"
     )
     val dropletPress by animateFloatAsState(
-        targetValue = if (dragFraction != null || isPressedInCapsule || tabSwitchPulse) 1f else 0f,
+        targetValue = if (reducedMotion) 0f else if (dragFraction != null || isPressedInCapsule || tabSwitchPulse) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
         label = "apple_glass_droplet_press"
     )
