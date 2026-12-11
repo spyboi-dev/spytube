@@ -1,7 +1,8 @@
 package com.spytube.app.ui.components
 
-import android.widget.Toast
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -11,6 +12,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,14 +38,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,7 +57,6 @@ import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.spytube.app.R
 import com.spytube.app.api.ApiClient
 import com.spytube.app.models.FavoritesManager
 import com.spytube.app.models.ImagesResponse
@@ -66,14 +71,10 @@ import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.rememberReducedMotion
 import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
-
-val sfProDisplayFamily = FontFamily(
-    Font(R.font.sf_pro_display_black, FontWeight.Black),
-    Font(R.font.sf_pro_display_bold, FontWeight.Bold)
-)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -81,7 +82,8 @@ fun HeroBanner(
     items: List<MediaItem>,
     pagerState: androidx.compose.foundation.pager.PagerState,
     onPlayClick: (MediaItem) -> Unit,
-    onInfoClick: (MediaItem) -> Unit
+    onInfoClick: (MediaItem) -> Unit,
+    scrollOffset: () -> Int = { 0 }
 ) {
     val configuration = LocalConfiguration.current
     val reducedMotion = rememberReducedMotion()
@@ -90,29 +92,41 @@ fun HeroBanner(
     val themeColors = LocalSpyTubeColors.current
 
     if (items.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-                .background(themeColors.cardBg)
-        )
+        HeroShimmer(height = heroHeight)
         return
     }
 
-    // Auto-slide every 5s ONLY when user is not touching/scrolling and Reduced Motion is off
-    LaunchedEffect(pagerState, items.size, reducedMotion) {
-        if (items.size > 1 && !reducedMotion) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Pause auto-rotation while a hero control is pressed/focused or touch
+    // exploration is on, so the page never flips under the user's hands.
+    val playInteraction = remember { MutableInteractionSource() }
+    val listInteraction = remember { MutableInteractionSource() }
+    val infoInteraction = remember { MutableInteractionSource() }
+    val playPressed by playInteraction.collectIsPressedAsState()
+    val listPressed by listInteraction.collectIsPressedAsState()
+    val infoPressed by infoInteraction.collectIsPressedAsState()
+    val playFocused by playInteraction.collectIsFocusedAsState()
+    val listFocused by listInteraction.collectIsFocusedAsState()
+    val infoFocused by infoInteraction.collectIsFocusedAsState()
+    val heroInteracting = playPressed || listPressed || infoPressed ||
+        playFocused || listFocused || infoFocused
+
+    LaunchedEffect(pagerState, items.size, reducedMotion, heroInteracting) {
+        if (items.size > 1 && !reducedMotion && !heroInteracting) {
+            val accessibilityManager =
+                context.getSystemService(AccessibilityManager::class.java)
             while (true) {
                 delay(5000)
-                if (!pagerState.isScrollInProgress) {
-                    val nextPage = (pagerState.currentPage + 1) % items.size
+                val touchExploration = accessibilityManager?.isTouchExplorationEnabled == true
+                if (!pagerState.isScrollInProgress && !touchExploration) {
+                    val nextPage = (pagerState.settledPage + 1) % items.size
                     pagerState.animateScrollToPage(nextPage)
                 }
             }
         }
     }
-
-    val context = LocalContext.current
 
     // Pre-fetch ALL logos upfront for every banner item to eliminate per-page delay
     val logoCache = remember { mutableStateOf(mutableMapOf<Int, String?>()) }
@@ -129,7 +143,7 @@ fun HeroBanner(
                             if (logos != null && logos.isNotEmpty()) {
                                 val bestLogo = logos.firstOrNull { "en" == it.language } ?: logos[0]
                                 logoCache.value = logoCache.value.toMutableMap().apply {
-                                    put(item.id, "https://image.tmdb.org/t/p/original" + bestLogo.filePath)
+                                    put(item.id, "https://image.tmdb.org/t/p/w500" + bestLogo.filePath)
                                 }
                             }
                         }
@@ -158,7 +172,7 @@ fun HeroBanner(
             val imageModel = remember(item.backdropPath, item.posterPath) {
                 val path = item.backdropPath ?: item.posterPath
                 ImageRequest.Builder(pageContext)
-                    .data(path?.let { "https://image.tmdb.org/t/p/original$it" })
+                    .data(path?.let { "https://image.tmdb.org/t/p/w1280$it" })
                     .crossfade(240)
                     .memoryCacheKey("hero_" + item.id)
                     .build()
@@ -172,9 +186,19 @@ fun HeroBanner(
             ) {
                 Image(
                     painter = rememberAsyncImagePainter(model = imageModel),
-                    contentDescription = item.displayTitle,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            // Scroll-driven parallax: artwork drifts at 0.3x scroll,
+                            // overscaled so no edge gap opens. Off under reduced motion.
+                            if (!reducedMotion) {
+                                scaleX = 1.12f
+                                scaleY = 1.12f
+                                translationY = (scrollOffset() * 0.3f).coerceIn(0f, 180f)
+                            }
+                        }
                 )
             }
         }
@@ -193,26 +217,9 @@ fun HeroBanner(
                 )
         )
 
-        // Floating Foreground Content (Title, Meta, Buttons, Dots)
-        val safePage = pagerState.currentPage.coerceIn(0, items.lastIndex)
-        val currentItem = items[safePage]
-        var isInMyList by remember(currentItem.id) {
-            mutableStateOf(FavoritesManager.isFavorite(context, currentItem.id))
-        }
-
-        val cachedLogoUrl = logoCache.value[currentItem.id]
-        val hasChecked = currentItem.id in checkedIds.value
-        val isTitleReady = cachedLogoUrl != null || (hasChecked && cachedLogoUrl == null)
-
-        // Emil Kowalski entrance: < 300ms strong ease-out + 0.96f -> 1f scale (never scale(0))
-        val titleProgress by animateFloatAsState(
-            targetValue = if (isTitleReady) 1f else 0f,
-            animationSpec = tween(
-                durationMillis = SpyTubeMotion.DurationBase,
-                easing = SpyTubeMotion.EaseOutStrong
-            ),
-            label = "titleFade"
-        )
+        // Floating foreground: title/meta/buttons crossfade on the settled page
+        // so they never swap mid-swipe; dots stay outside and track the settle.
+        val safePage = pagerState.settledPage.coerceIn(0, items.lastIndex)
 
         Column(
             modifier = Modifier
@@ -222,6 +229,29 @@ fun HeroBanner(
                 .padding(bottom = SpyTubeSpacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+          Crossfade(
+            targetState = items[safePage],
+            animationSpec = tween(
+                durationMillis = SpyTubeMotion.DurationBase,
+                easing = SpyTubeMotion.EaseOutStrong
+            ),
+            label = "heroForeground"
+          ) { currentItem ->
+            var isInMyList by remember(currentItem.mediaKey) {
+                mutableStateOf(FavoritesManager.isFavorite(context, currentItem))
+            }
+            val cachedLogoUrl = logoCache.value[currentItem.id]
+            val hasChecked = currentItem.id in checkedIds.value
+            val isTitleReady = cachedLogoUrl != null || (hasChecked && cachedLogoUrl == null)
+            val titleProgress by animateFloatAsState(
+                targetValue = if (isTitleReady) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = SpyTubeMotion.DurationBase,
+                    easing = SpyTubeMotion.EaseOutStrong
+                ),
+                label = "titleFade"
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -267,7 +297,6 @@ fun HeroBanner(
                         text = fallbackTitle,
                         color = White,
                         fontSize = dynamicSize,
-                        fontFamily = sfProDisplayFamily,
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-1.5).sp,
                         lineHeight = dynamicLineHeight,
@@ -291,7 +320,6 @@ fun HeroBanner(
             Text(
                 text = currentItem.getMediaTypeLabel() + yearPart,
                 color = themeColors.textSecondary,
-                fontFamily = sfProDisplayFamily,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.bodyMedium.tabularNums()
             )
@@ -299,9 +327,6 @@ fun HeroBanner(
             Spacer(modifier = Modifier.height(SpyTubeSpacing.lg))
 
             // Centered floating Play (48dp) + My List Toggle (48dp) + Info (48dp)
-            val playInteraction = remember { MutableInteractionSource() }
-            val listInteraction = remember { MutableInteractionSource() }
-            val infoInteraction = remember { MutableInteractionSource() }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
@@ -310,7 +335,7 @@ fun HeroBanner(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier
-                        .height(SpyTubeSpacing.MinTouchTarget)
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget)
                         .width(160.dp)
                         .pressableScale(playInteraction, targetScale = 0.96f)
                         .clip(SpyTubeRadius.xl)
@@ -355,13 +380,8 @@ fun HeroBanner(
                             indication = null,
                             role = Role.Button
                         ) {
-                            val added = FavoritesManager.toggleFavorite(context, currentItem)
-                            isInMyList = added
-                            Toast.makeText(
-                                context,
-                                if (added) "Added to My List" else "Removed from My List",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            // Icon morph (Add -> Check) confirms; no Toast chrome
+                            isInMyList = FavoritesManager.toggleFavorite(context, currentItem)
                         }
                 ) {
                     AnimatedContent(
@@ -407,9 +427,13 @@ fun HeroBanner(
                 }
             }
 
+            }
+          }
+
             Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
 
-            // Pagination dots (spring-driven capsule indicator)
+            // Pagination dots: fixed 24dp tracks, capsule fill via graphicsLayer
+            // scaleX (transform only), each a named 48dp button
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -421,15 +445,41 @@ fun HeroBanner(
                         animationSpec = SpyTubeMotion.CriticallyDampedSpring,
                         label = "dotProgress"
                     )
-
+                    val slideTitle = items[index].displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .height(6.dp)
-                            .width(6.dp + (18.dp * activeFraction))
-                            .clip(CircleShape)
-                            .background(White.copy(alpha = 0.38f + 0.62f * activeFraction))
-                    )
+                            .size(SpyTubeSpacing.MinTouchTarget)
+                            .semantics {
+                                contentDescription = "Slide ${index + 1} of ${items.size}: $slideTitle"
+                                selected = isActive
+                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button
+                            ) {
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(White.copy(alpha = 0.38f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = activeFraction
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
+                                    .background(White)
+                            )
+                        }
+                    }
                 }
             }
         }

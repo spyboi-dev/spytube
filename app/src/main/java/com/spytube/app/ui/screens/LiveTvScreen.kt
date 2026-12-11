@@ -3,10 +3,9 @@ package com.spytube.app.ui.screens
 import android.content.Intent
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +24,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,7 +39,9 @@ import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.components.rememberShimmerBrush
 import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.focusRing
 import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.rememberReducedMotion
 import com.spytube.app.ui.theme.safeTopBarPadding
@@ -137,10 +140,9 @@ fun LiveTvScreen() {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(SpyTubeSpacing.MinTouchTarget)
+                                .heightIn(min = SpyTubeSpacing.MinTouchTarget)
                                 .clip(SpyTubeRadius.pill)
                                 .background(colors.cardBg)
-                                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.pill)
                                 .padding(horizontal = SpyTubeSpacing.lg),
                             contentAlignment = Alignment.CenterStart
                         ) {
@@ -250,36 +252,9 @@ fun LiveTvScreen() {
         // ── Content ────────────────────────────────────────────────────
         when {
             isLoading || isSearching -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val pulse = if (reducedMotion) {
-                            1f
-                        } else {
-                            val infiniteTransition = rememberInfiniteTransition(label = "loader")
-                            val animatedPulse by infiniteTransition.animateFloat(
-                                initialValue = 0.6f,
-                                targetValue = 1f,
-                                animationSpec = infiniteRepeatable(
-                                    tween(800, easing = FastOutSlowInEasing),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "pulse"
-                            )
-                            animatedPulse
-                        }
-                        CircularProgressIndicator(
-                            color = colors.accentRed.copy(alpha = pulse),
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(Modifier.height(SpyTubeSpacing.lg))
-                        Text(
-                            text = if (isSearching) "Searching..." else "Loading channels...",
-                            color = colors.textSecondary,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
+                ChannelSkeletons(
+                    label = if (isSearching) "Searching channels" else "Loading channels"
+                )
             }
             error != null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -289,7 +264,6 @@ fun LiveTvScreen() {
                             .padding(horizontal = SpyTubeSpacing.xxl)
                             .clip(SpyTubeRadius.xl)
                             .background(colors.cardBg)
-                            .border(0.5.dp, colors.cardBorder, SpyTubeRadius.xl)
                             .padding(SpyTubeSpacing.xxl)
                     ) {
                         Icon(
@@ -329,7 +303,7 @@ fun LiveTvScreen() {
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accentRed),
                             shape = SpyTubeRadius.pill,
-                            modifier = Modifier.height(SpyTubeSpacing.MinTouchTarget)
+                            modifier = Modifier.heightIn(min = SpyTubeSpacing.MinTouchTarget)
                         ) {
                             Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(SpyTubeSpacing.sm))
@@ -397,7 +371,8 @@ fun LiveTvScreen() {
                         start = SpyTubeSpacing.lg,
                         end = SpyTubeSpacing.lg,
                         top = SpyTubeSpacing.xs,
-                        bottom = 112.dp
+                        bottom = SpyTubeSpacing.NavClearance +
+                            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     ),
                     verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)
                 ) {
@@ -425,11 +400,6 @@ private fun CategoryChip(label: String, isSelected: Boolean, onClick: () -> Unit
         animationSpec = tween(SpyTubeMotion.DurationFast),
         label = "chipBg"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) colors.accentRed else colors.cardBorder,
-        animationSpec = tween(SpyTubeMotion.DurationFast),
-        label = "chipBorder"
-    )
     val textColor by animateColorAsState(
         targetValue = if (isSelected) White else colors.textSecondary,
         animationSpec = tween(SpyTubeMotion.DurationFast),
@@ -439,8 +409,11 @@ private fun CategoryChip(label: String, isSelected: Boolean, onClick: () -> Unit
     Box(
         modifier = Modifier
             .heightIn(min = SpyTubeSpacing.MinTouchTarget)
+            .semantics(mergeDescendants = true) {}
+            .focusRing(SpyTubeRadius.pill)
             .pressableScale(interactionSource, targetScale = 0.96f)
-            .clickable(
+            .selectable(
+                selected = isSelected,
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Tab
@@ -451,7 +424,6 @@ private fun CategoryChip(label: String, isSelected: Boolean, onClick: () -> Unit
             modifier = Modifier
                 .clip(SpyTubeRadius.pill)
                 .background(bgColor)
-                .border(0.5.dp, borderColor, SpyTubeRadius.pill)
                 .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.sm)
         ) {
             Text(
@@ -474,15 +446,24 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
     val context = LocalContext.current
     var logoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
 
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardDescription = buildString {
+        append("Play ")
+        append(channel.name.ifBlank { "Unnamed Channel" })
+        if (channel.country.isNotEmpty()) append(", ${channel.country}")
+        append(", live")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = cardDescription }
+            .focusRing(SpyTubeRadius.lg)
+            .pressableScale(cardInteraction, targetScale = 0.98f)
             .clip(SpyTubeRadius.lg)
             .background(colors.cardBg)
-            .border(0.5.dp, colors.cardBorder, SpyTubeRadius.lg)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = LocalIndication.current,
+                interactionSource = cardInteraction,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
@@ -494,8 +475,7 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
             modifier = Modifier
                 .size(52.dp)
                 .clip(SpyTubeRadius.md)
-                .background(colors.cardBgAlt)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md),
+                .background(colors.cardBgAlt),
             contentAlignment = Alignment.Center
         ) {
             if (!channel.logoUrl.isNullOrEmpty() && !logoFailed) {
@@ -504,7 +484,7 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
                         .data(channel.logoUrl)
                         .crossfade(240)
                         .build(),
-                    contentDescription = channel.name,
+                    contentDescription = null,
                     onError = { logoFailed = true },
                     modifier = Modifier
                         .size(40.dp)
@@ -548,7 +528,6 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
                         modifier = Modifier
                             .clip(SpyTubeRadius.xs)
                             .background(colors.cardBgAlt)
-                            .border(0.5.dp, colors.cardBorder, SpyTubeRadius.xs)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -568,7 +547,6 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
                                 .weight(1f, fill = false)
                                 .clip(SpyTubeRadius.xs)
                                 .background(colors.cardBgAlt)
-                                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.xs)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
@@ -608,10 +586,58 @@ private fun ChannelCard(channel: IptvChannel, liveDotAlpha: Float, onClick: () -
             Spacer(Modifier.height(SpyTubeSpacing.xxs))
             Icon(
                 Icons.Rounded.PlayCircleFilled,
-                contentDescription = "Play ${channel.name}",
+                contentDescription = null,
                 tint = colors.accentRed,
                 modifier = Modifier.size(30.dp)
             )
+        }
+    }
+}
+
+// ── Loading skeletons at real channel-row geometry ───────────────────────
+@Composable
+private fun ChannelSkeletons(label: String) {
+    val shimmerBrush = rememberShimmerBrush()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .semantics { contentDescription = label }
+            .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)
+    ) {
+        repeat(6) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(SpyTubeRadius.lg)
+                    .padding(SpyTubeSpacing.md),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(SpyTubeRadius.md)
+                        .background(shimmerBrush)
+                )
+                Spacer(Modifier.width(SpyTubeSpacing.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.6f)
+                            .height(16.dp)
+                            .clip(SpyTubeRadius.xs)
+                            .background(shimmerBrush)
+                    )
+                    Spacer(Modifier.height(SpyTubeSpacing.sm))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.35f)
+                            .height(11.dp)
+                            .clip(SpyTubeRadius.xs)
+                            .background(shimmerBrush)
+                    )
+                }
+            }
         }
     }
 }

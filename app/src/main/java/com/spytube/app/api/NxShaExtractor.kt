@@ -1,21 +1,30 @@
 package com.spytube.app.api
 
 import android.util.Log
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.spytube.app.models.HiCineDownloadLink
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 object NxShaExtractor {
 
@@ -23,6 +32,13 @@ object NxShaExtractor {
     private const val DEFAULT_KEY = "38c8cd65d781936f4b9fe1fd985234fd7335699855051abf76ea3493bcfc0120"
     @Volatile
     private var activeKey: String = DEFAULT_KEY
+
+    /** Bumped on every successful key refresh; guards double-checked refresh. */
+    private val keyGeneration = AtomicInteger(0)
+    private val keyRefreshMutex = Mutex()
+    @Volatile
+    private var lastKeyRefreshAtMs = 0L
+    private const val KEY_REFRESH_COOLDOWN_MS = 60_000L
 
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -64,6 +80,84 @@ object NxShaExtractor {
 
     fun clearCache() {
         memoryCache.clear()
+    }
+
+    /**
+     * Executes an OkHttp call as a cancellable coroutine: cancelling the
+     * coroutine cancels the underlying call instead of blocking a thread
+     * until the socket times out. Returns (HTTP code, body text).
+     */
+    private suspend fun executeCancellable(request: Request): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            val call = DohTunnel.client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        Pair(response.code, response.body?.string() ?: "")
+                    } catch (e: Exception) {
+                        response.close()
+                        if (cont.isActive) cont.resumeWithException(e)
+                        return
+                    }
+                    response.close()
+                    if (cont.isActive) cont.resume(result)
+                }
+            })
+        }
+
+    // ---- Gson safe accessors: one malformed element must never kill a list ----
+
+    private fun JsonElement?.asObjectOrNull(): JsonObject? =
+        try {
+            if (this != null && isJsonObject) asJsonObject else null
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun JsonObject?.str(key: String): String? =
+        try {
+            val el = this?.get(key)
+            if (el != null && el.isJsonPrimitive) el.asString else null
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun JsonObject?.bool(key: String, default: Boolean = false): Boolean =
+        try {
+            val el = this?.get(key)
+            if (el != null && el.isJsonPrimitive) el.asBoolean else default
+        } catch (_: Exception) {
+            default
+        }
+
+    private fun parseJsonObject(text: String): JsonObject? =
+        try {
+            JsonParser.parseString(text).asObjectOrNull()
+        } catch (_: Exception) {
+            null
+        }
+
+    /** Merges late-arriving sources/subtitles into an existing cache entry. */
+    private fun mergeIntoCache(
+        cacheKey: String,
+        newSources: List<StreamSource>,
+        newSubtitles: List<Subtitle>
+    ) {
+        if (newSources.isEmpty() && newSubtitles.isEmpty()) return
+        val existing = memoryCache[cacheKey] ?: return
+        val mergedSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(existing.first.allSources + newSources)
+        val mergedSubs = (existing.first.subtitles + newSubtitles).distinctBy { it.url }
+        if (mergedSources != existing.first.allSources || mergedSubs.size != existing.first.subtitles.size) {
+            memoryCache[cacheKey] = Pair(
+                existing.first.copy(allSources = mergedSources, subtitles = mergedSubs),
+                existing.second
+            )
+        }
     }
 
     private fun evpBytesToKey(password: ByteArray, salt: ByteArray, keyLen: Int, ivLen: Int): Pair<ByteArray, ByteArray> {
@@ -124,17 +218,44 @@ object NxShaExtractor {
         return String(decrypted, Charsets.UTF_8)
     }
 
-    @Synchronized
-    private fun refreshActiveKey(): String {
-        try {
+    /**
+     * Double-checked key refresh: callers pass the generation they observed
+     * before failing. If another coroutine already refreshed (generation
+     * moved), or a refresh ran within the cooldown, this returns the current
+     * key without touching the network — no stampede behind the mutex.
+     * A candidate key is committed only after it trial-decrypts a live
+     * `_hash` payload (the failing one when available, else a probe request).
+     */
+    private suspend fun refreshKeyIfStale(observedGeneration: Int, knownHash: String? = null): String {
+        if (keyGeneration.get() != observedGeneration) return activeKey
+        return keyRefreshMutex.withLock {
+            if (keyGeneration.get() != observedGeneration) return@withLock activeKey
+            val now = System.currentTimeMillis()
+            if (now - lastKeyRefreshAtMs < KEY_REFRESH_COOLDOWN_MS) return@withLock activeKey
+            lastKeyRefreshAtMs = now
+
+            val candidate = discoverCandidateKey() ?: return@withLock activeKey
+            if (candidate == activeKey) return@withLock activeKey
+            if (!validateCandidateKey(candidate, knownHash)) {
+                Log.w(TAG, "Discovered candidate key failed validation; keeping current key")
+                return@withLock activeKey
+            }
+            activeKey = candidate
+            keyGeneration.incrementAndGet()
+            Log.i(TAG, "Rotated NxSha key validated and committed (generation ${keyGeneration.get()})")
+            activeKey
+        }
+    }
+
+    /** Scrapes the embed page chunks for a 64-hex candidate key. */
+    private suspend fun discoverCandidateKey(): String? {
+        return try {
             val req = Request.Builder()
                 .url("https://nxsha.space/embed/movie/533535")
                 .header("User-Agent", USER_AGENT)
                 .build()
-            val html = DohTunnel.client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return activeKey
-                res.body?.string() ?: return activeKey
-            }
+            val (code, html) = executeCancellable(req)
+            if (code !in 200..299) return null
             val scriptPaths = Regex("""src="(/\_next/static/chunks/[^"]+\.js)"""").findAll(html)
                 .map { it.groupValues[1] }
                 .toList()
@@ -145,49 +266,88 @@ object NxShaExtractor {
             for (s in scriptPaths) {
                 try {
                     val cReq = Request.Builder().url("https://nxsha.space$s").header("User-Agent", USER_AGENT).build()
-                    val code = DohTunnel.client.newCall(cReq).execute().use { if (it.isSuccessful) it.body?.string() else null } ?: continue
+                    val (cCode, code) = executeCancellable(cReq)
+                    if (cCode !in 200..299) continue
                     if (code.contains("Salted__")) {
-                        val m = hexRegex.find(code)
-                        if (m != null) {
-                            activeKey = m.groupValues[1]
-                            Log.i(TAG, "Auto-discovered rotated key from $s")
-                            return activeKey
-                        }
+                        hexRegex.find(code)?.let { return it.groupValues[1] }
                     }
                     subChunkRegex.findAll(code).forEach { subChunks.add("/_next/static/chunks/${it.groupValues[1]}") }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
 
             for (sc in subChunks) {
                 try {
                     val scReq = Request.Builder().url("https://nxsha.space$sc").header("User-Agent", USER_AGENT).build()
-                    val scCode = DohTunnel.client.newCall(scReq).execute().use { if (it.isSuccessful) it.body?.string() else null } ?: continue
-                    if (scCode.contains("Salted__")) {
-                        val m = hexRegex.find(scCode)
-                        if (m != null) {
-                            activeKey = m.groupValues[1]
-                            Log.i(TAG, "Auto-discovered rotated key from subchunk $sc")
-                            return activeKey
-                        }
+                    val (scCode, scBody) = executeCancellable(scReq)
+                    if (scCode !in 200..299) continue
+                    if (scBody.contains("Salted__")) {
+                        hexRegex.find(scBody)?.let { return it.groupValues[1] }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
+            null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to auto-discover key: ${e.message}")
+            null
         }
-        return activeKey
     }
 
-    private fun resolveHubCdn(inputUrl: String): String? {
+    /**
+     * A candidate key is real only if it decrypts a live `_hash` into JSON
+     * carrying a sources array. Uses the caller's failing hash when given;
+     * otherwise probes the sources endpoint with a throwaway payload.
+     */
+    private suspend fun validateCandidateKey(candidate: String, knownHash: String?): Boolean {
+        if (!knownHash.isNullOrBlank()) {
+            return try {
+                val decrypted = decrypt(knownHash, candidate)
+                parseJsonObject(decrypted)?.has("sources") == true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return try {
+            val payload = JsonObject().apply {
+                addProperty("provider", "castle")
+                addProperty("tmdbId", "533535")
+                addProperty("type", "movie")
+                addProperty("ex_lang", true)
+                addProperty("_req_ts", System.currentTimeMillis())
+                addProperty("_req_salt", SecureRandom().nextInt(1000000).toString())
+            }
+            val encryptedQ = URLEncoder.encode(encrypt(payload.toString(), candidate), "UTF-8")
+            val req = Request.Builder()
+                .url("https://nxsha.space/api/sources?q=$encryptedQ")
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "https://nxsha.space/embed/movie/533535?lang=hi")
+                .header("Origin", "https://nxsha.space")
+                .build()
+            val (code, body) = executeCancellable(req)
+            if (code != 200) return false
+            val hash = parseJsonObject(body)?.str("_hash") ?: return false
+            val decrypted = decrypt(hash, candidate)
+            parseJsonObject(decrypted)?.has("sources") == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun resolveHubCdn(inputUrl: String): String? {
         return try {
             val req = Request.Builder()
                 .url(inputUrl)
                 .header("User-Agent", USER_AGENT)
                 .build()
-            val html = DohTunnel.client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                res.body?.string() ?: return null
-            }
+            val (code, html) = executeCancellable(req)
+            if (code !in 200..299) return null
             val rMatch = Regex("""[?&]r=([A-Za-z0-9+/=_-]+)""").find(html) ?: return null
             val decodedBytes = try {
                 android.util.Base64.decode(rMatch.groupValues[1], android.util.Base64.DEFAULT)
@@ -207,12 +367,16 @@ object NxShaExtractor {
         lang: String = "hi",
         title: String? = null,
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
-        onSubtitles: ((List<Subtitle>) -> Unit)? = null
+        onSubtitles: ((List<Subtitle>) -> Unit)? = null,
     ): StreamResult? = withContext(Dispatchers.IO) {
         val cacheKey = "movie:$tmdbId:$lang"
         val cached = memoryCache[cacheKey]
         if (cached != null && (System.currentTimeMillis() - cached.second) < CACHE_TTL_MS) {
             Log.i(TAG, "Cache hit for $cacheKey (instant load)")
+            // A cache hit must still drive the callbacks: callers use them
+            // to swap in late sources and to attach subtitles.
+            if (cached.first.allSources.isNotEmpty()) onMoreSources?.invoke(cached.first.allSources)
+            if (cached.first.subtitles.isNotEmpty()) onSubtitles?.invoke(cached.first.subtitles)
             return@withContext cached.first
         }
 
@@ -225,7 +389,8 @@ object NxShaExtractor {
             embedUrl = embedUrl,
             title = title,
             onMoreSources = onMoreSources,
-            onSubtitles = onSubtitles
+            onSubtitles = onSubtitles,
+            cacheKey = cacheKey,
         )
         if (result != null) {
             memoryCache[cacheKey] = Pair(result, System.currentTimeMillis())
@@ -240,12 +405,14 @@ object NxShaExtractor {
         lang: String = "hi",
         title: String? = null,
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
-        onSubtitles: ((List<Subtitle>) -> Unit)? = null
+        onSubtitles: ((List<Subtitle>) -> Unit)? = null,
     ): StreamResult? = withContext(Dispatchers.IO) {
         val cacheKey = "tv:$tmdbId:$season:$episode:$lang"
         val cached = memoryCache[cacheKey]
         if (cached != null && (System.currentTimeMillis() - cached.second) < CACHE_TTL_MS) {
             Log.i(TAG, "Cache hit for $cacheKey (instant load)")
+            if (cached.first.allSources.isNotEmpty()) onMoreSources?.invoke(cached.first.allSources)
+            if (cached.first.subtitles.isNotEmpty()) onSubtitles?.invoke(cached.first.subtitles)
             return@withContext cached.first
         }
 
@@ -258,7 +425,8 @@ object NxShaExtractor {
             embedUrl = embedUrl,
             title = title,
             onMoreSources = onMoreSources,
-            onSubtitles = onSubtitles
+            onSubtitles = onSubtitles,
+            cacheKey = cacheKey,
         )
         if (result != null) {
             memoryCache[cacheKey] = Pair(result, System.currentTimeMillis())
@@ -274,29 +442,35 @@ object NxShaExtractor {
         embedUrl: String,
         title: String? = null,
         onMoreSources: ((List<StreamSource>) -> Unit)? = null,
-        onSubtitles: ((List<Subtitle>) -> Unit)? = null
-    ): StreamResult? = coroutineScope {
+        onSubtitles: ((List<Subtitle>) -> Unit)? = null,
+        cacheKey: String? = null,
+    ): StreamResult? = supervisorScope {
+        // Scraper/4K jobs run in a detached scope so the fast HLS result can
+        // return without joining them; late arrivals still reach the player
+        // through onMoreSources and are merged into the cache entry.
+        val detachedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val resultChannel = Channel<StreamResult>(Channel.UNLIMITED)
         val triedScrapers = ConcurrentHashMap.newKeySet<String>()
         val allSourcesCollected = java.util.concurrent.ConcurrentLinkedQueue<StreamSource>()
         val allSubtitlesCollected = java.util.concurrent.ConcurrentLinkedQueue<Subtitle>()
         val hasDispatchedPrimary = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        val subtitleDeferred = async(Dispatchers.IO) {
+        val subtitleDeferred = detachedScope.async {
             fetchSubtitles(tmdbId, isTv = type == "tv", season = season ?: 1, episode = episode ?: 1)
         }
 
-        launch(Dispatchers.IO) {
+        detachedScope.launch {
             try {
                 val subs = subtitleDeferred.await()
                 if (subs.isNotEmpty()) {
                     allSubtitlesCollected.addAll(subs)
+                    if (cacheKey != null) mergeIntoCache(cacheKey, emptyList(), subs)
                     onSubtitles?.invoke(subs)
                 }
             } catch (ignored: Exception) {}
         }
 
-        fun launchScraperJob(scraper: String): Job = launch(Dispatchers.IO) {
+        fun launchScraperJob(scraper: String): Job = detachedScope.launch {
             if (!triedScrapers.add(scraper)) return@launch
             try {
                 val queryResult = querySourcesForScraper(scraper, tmdbId, type, season, episode, embedUrl)
@@ -357,6 +531,7 @@ object NxShaExtractor {
                 if (validSources.isNotEmpty()) {
                     allSourcesCollected.addAll(validSources)
                     allSubtitlesCollected.addAll(queryResult.subtitles)
+                    if (cacheKey != null) mergeIntoCache(cacheKey, validSources, queryResult.subtitles)
 
                     if (subtitleDeferred.isCompleted) {
                         try {
@@ -405,6 +580,8 @@ object NxShaExtractor {
                         onMoreSources?.invoke(validSources)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (ignored: Exception) {}
         }
 
@@ -413,7 +590,9 @@ object NxShaExtractor {
         }
 
         // Parallel 4KHDHub direct download streams extraction (matches webapp behavior 1-to-1)
-        val direct4kJob = launch(Dispatchers.IO) {
+        val direct4kJob = detachedScope.launch {
+            // Hard deadline: the 4K path must never hold the player hostage.
+            withTimeoutOrNull(12_000L) {
             try {
                 val dlLinks = mutableListOf<HiCineDownloadLink>()
 
@@ -481,34 +660,43 @@ object NxShaExtractor {
                         )
                     }.sortedWith(PlaybackSourcePolicy.directSourceComparator)
                     allSourcesCollected.addAll(dlSources)
+                    if (cacheKey != null) mergeIntoCache(cacheKey, dlSources, emptyList())
                     onMoreSources?.invoke(dlSources)
                     Log.i(TAG, "Parallel 4KHDHub: extracted and merged ${dlSources.size} direct download streams into player")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Parallel 4KHDHub extraction failed: ${e.message}")
+            }
             }
         }
 
         val allJobs = topJobs + direct4kJob
+
+        // Bound the detached scope's lifetime even if a provider hangs.
+        detachedScope.launch {
+            delay(20_000L)
+            allJobs.forEach { it.cancel() }
+        }
 
         val fastResult = withTimeoutOrNull(9500L) {
             resultChannel.receive()
         }
 
         if (onMoreSources == null) {
+            // No late-delivery channel: give the 4K job a bounded chance to
+            // contribute, then stop everything.
             try {
                 withTimeoutOrNull(6500L) {
                     direct4kJob.join()
                 }
             } catch (_: Exception) {}
             allJobs.forEach { it.cancel() }
-        } else {
-            launch(Dispatchers.IO) {
-                withTimeoutOrNull(15000L) {
-                    allJobs.joinAll()
-                }
-            }
+            subtitleDeferred.cancel()
         }
+        // Otherwise the fast result returns now; detached jobs keep running
+        // and deliver through onMoreSources / the cache merge.
 
         if (fastResult != null) {
             val subs = try {
@@ -531,7 +719,7 @@ object NxShaExtractor {
         }
     }
 
-    private fun fetchFromSpyTubeWebApi(
+    private suspend fun fetchFromSpyTubeWebApi(
         tmdbId: String,
         type: String,
         season: Int?,
@@ -542,75 +730,89 @@ object NxShaExtractor {
             if (season != null) sb.append("&season=$season")
             if (episode != null) sb.append("&episode=$episode")
             val req = Request.Builder().url(sb.toString()).header("User-Agent", USER_AGENT).build()
-            val body = DohTunnel.client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                res.body?.string() ?: return null
-            }
-            val json = JsonParser.parseString(body).asJsonObject
-            if (!json.has("sources") || !json.get("sources").isJsonArray) return null
+            val (code, body) = executeCancellable(req)
+            if (code !in 200..299) return null
+            val json = parseJsonObject(body) ?: return null
+            if (json.get("sources")?.isJsonArray != true) return null
             val arr = json.getAsJsonArray("sources")
             val sources = mutableListOf<StreamSource>()
             for (i in 0 until arr.size()) {
-                val obj = arr.get(i).asJsonObject
-                var url = obj.get("downloadUrl")?.asString ?: obj.get("url")?.asString ?: continue
-                if (url.startsWith("/")) url = "https://spytube.in$url"
-                val qRaw = obj.get("quality")?.asString ?: "1080p"
-                val sz = obj.get("size")?.asString?.trim().orEmpty()
-                val normQ = if (qRaw.contains("4K", ignoreCase = true) || qRaw.contains("2160")) "2160p (4K)" else qRaw
-                val isHls = obj.has("isHls") && obj.get("isHls").asBoolean
-                val q = if (!isHls && (sz.contains("GB", ignoreCase = true) || sz.contains("MB", ignoreCase = true)) && !normQ.contains("•")) {
-                    "$normQ • $sz"
-                } else {
-                    normQ
+                try {
+                    val obj = arr.get(i).asObjectOrNull() ?: continue
+                    var url = obj.str("downloadUrl") ?: obj.str("url") ?: continue
+                    if (url.startsWith("/")) url = "https://spytube.in$url"
+                    val qRaw = obj.str("quality") ?: "1080p"
+                    val sz = obj.str("size")?.trim().orEmpty()
+                    val normQ = if (qRaw.contains("4K", ignoreCase = true) || qRaw.contains("2160")) "2160p (4K)" else qRaw
+                    val isHls = obj.bool("isHls")
+                    val q = if (!isHls && (sz.contains("GB", ignoreCase = true) || sz.contains("MB", ignoreCase = true)) && !normQ.contains("•")) {
+                        "$normQ • $sz"
+                    } else {
+                        normQ
+                    }
+                    val lang = obj.str("language") ?: "Hindi"
+                    val rawLabel = obj.str("rawLabel") ?: listOf(q, obj.str("format") ?: "", lang).filter { it.isNotBlank() }.joinToString(" ")
+                    sources.add(StreamSource("web-$i", url, q, lang, rawLabel, isHls))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
                 }
-                val lang = obj.get("language")?.asString ?: "Hindi"
-                val rawLabel = obj.get("rawLabel")?.asString ?: listOf(q, obj.get("format")?.asString ?: "", lang).filter { it.isNotBlank() }.joinToString(" ")
-                sources.add(StreamSource("web-$i", url, q, lang, rawLabel, isHls))
             }
             val dlSb = StringBuilder("https://spytube.in/api/downloads?tmdbId=$tmdbId&type=$type&lang=hi")
             if (season != null) dlSb.append("&season=$season")
             if (episode != null) dlSb.append("&episode=$episode")
             try {
                 val dlReq = Request.Builder().url(dlSb.toString()).header("User-Agent", USER_AGENT).build()
-                val dlBody = DohTunnel.client.newCall(dlReq).execute().use { res ->
-                    if (res.isSuccessful) res.body?.string() else null
-                }
-                if (!dlBody.isNullOrBlank()) {
-                    val dlJson = JsonParser.parseString(dlBody).asJsonObject
-                    if (dlJson.has("downloads") && dlJson.get("downloads").isJsonArray) {
+                val (dlCode, dlBody) = executeCancellable(dlReq)
+                if (dlCode in 200..299 && dlBody.isNotBlank()) {
+                    val dlJson = parseJsonObject(dlBody)
+                    if (dlJson?.get("downloads")?.isJsonArray == true) {
                         val dlArr = dlJson.getAsJsonArray("downloads")
                         for (i in 0 until dlArr.size()) {
-                            val d = dlArr.get(i).asJsonObject
-                            val dlUrl = d.get("downloadUrl")?.asString ?: continue
-                            val qRaw = d.get("quality")?.asString ?: "1080p"
-                            val sz = d.get("size")?.asString ?: ""
-                            val fmt = d.get("format")?.asString ?: "Hindi, English"
-                            val normQ = when {
-                                qRaw.contains("4k", ignoreCase = true) || qRaw.contains("2160") -> "2160p (4K)"
-                                qRaw.contains("1440") -> "1440p"
-                                qRaw.contains("1080") -> "1080p"
-                                qRaw.contains("720") -> "720p"
-                                qRaw.contains("480") -> "480p"
-                                else -> qRaw
+                            try {
+                                val d = dlArr.get(i).asObjectOrNull() ?: continue
+                                val dlUrl = d.str("downloadUrl") ?: continue
+                                val qRaw = d.str("quality") ?: "1080p"
+                                val sz = d.str("size") ?: ""
+                                val fmt = d.str("format") ?: "Hindi, English"
+                                val normQ = when {
+                                    qRaw.contains("4k", ignoreCase = true) || qRaw.contains("2160") -> "2160p (4K)"
+                                    qRaw.contains("1440") -> "1440p"
+                                    qRaw.contains("1080") -> "1080p"
+                                    qRaw.contains("720") -> "720p"
+                                    qRaw.contains("480") -> "480p"
+                                    else -> qRaw
+                                }
+                                val displayLabel = if (sz.isNotBlank() && (sz.contains("GB") || sz.contains("MB"))) "$normQ • $sz" else "$normQ (Direct)"
+                                sources.add(StreamSource("web-dl-$i", dlUrl, displayLabel, fmt, fmt, false))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                continue
                             }
-                            val displayLabel = if (sz.isNotBlank() && (sz.contains("GB") || sz.contains("MB"))) "$normQ • $sz" else "$normQ (Direct)"
-                            sources.add(StreamSource("web-dl-$i", dlUrl, displayLabel, fmt, fmt, false))
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
 
             if (sources.isEmpty()) return null
             val mergedSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(sources)
             val subs = mutableListOf<Subtitle>()
-            if (json.has("subtitles") && json.get("subtitles").isJsonArray) {
+            if (json.get("subtitles")?.isJsonArray == true) {
                 val sArr = json.getAsJsonArray("subtitles")
                 for (i in 0 until sArr.size()) {
-                    val sObj = sArr.get(i).asJsonObject
-                    val sUrl = sObj.get("url")?.asString ?: continue
-                    val sLang = sObj.get("lang")?.asString ?: "en"
-                    val sLabel = sObj.get("label")?.asString ?: sLang.uppercase()
-                    subs.add(Subtitle(sUrl, sLang, sLabel))
+                    try {
+                        val sObj = sArr.get(i).asObjectOrNull() ?: continue
+                        val sUrl = sObj.str("url") ?: continue
+                        val sLang = sObj.str("lang") ?: "en"
+                        val sLabel = sObj.str("label") ?: sLang.uppercase()
+                        subs.add(Subtitle(sUrl, sLang, sLabel))
+                    } catch (_: Exception) {
+                        continue
+                    }
                 }
             }
             StreamResult(
@@ -619,6 +821,8 @@ object NxShaExtractor {
                 headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "https://nxsha.space/"),
                 subtitles = subs
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Fallback to spytube.in/api/streams failed", e)
             null
@@ -670,14 +874,10 @@ object NxShaExtractor {
             val type = if (isTv) "tv" else "movie"
             val tmdbUrl = "https://api.themoviedb.org/3/$type/$tmdbId/external_ids?api_key=5a4235e50596bd715288dd2ccecc5082"
             val tmdbReq = Request.Builder().url(tmdbUrl).header("User-Agent", USER_AGENT).build()
-            val tmdbBody = DohTunnel.client.newCall(tmdbReq).execute().use { res ->
-                if (!res.isSuccessful) return@withContext emptyList()
-                res.body?.string() ?: return@withContext emptyList()
-            }
-            val tmdbJson = JsonParser.parseString(tmdbBody).asJsonObject
-            val imdbId = if (tmdbJson.has("imdb_id") && !tmdbJson.get("imdb_id").isJsonNull) {
-                tmdbJson.get("imdb_id").asString
-            } else null
+            val (tmdbCode, tmdbBody) = executeCancellable(tmdbReq)
+            if (tmdbCode !in 200..299) return@withContext emptyList()
+            val tmdbJson = parseJsonObject(tmdbBody) ?: return@withContext emptyList()
+            val imdbId = tmdbJson.str("imdb_id")
 
             if (imdbId.isNullOrBlank()) return@withContext emptyList()
 
@@ -687,21 +887,20 @@ object NxShaExtractor {
                 "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
             }
             val subReq = Request.Builder().url(subUrl).header("User-Agent", USER_AGENT).build()
-            val subBody = DohTunnel.client.newCall(subReq).execute().use { res ->
-                if (!res.isSuccessful) return@withContext emptyList()
-                res.body?.string() ?: return@withContext emptyList()
-            }
-            val subJson = JsonParser.parseString(subBody).asJsonObject
-            if (!subJson.has("subtitles") || subJson.get("subtitles").isJsonNull) return@withContext emptyList()
+            val (subCode, subBody) = executeCancellable(subReq)
+            if (subCode !in 200..299) return@withContext emptyList()
+            val subJson = parseJsonObject(subBody) ?: return@withContext emptyList()
+            if (subJson.get("subtitles")?.isJsonArray != true) return@withContext emptyList()
 
             val subsArray = subJson.getAsJsonArray("subtitles")
             val resultList = mutableListOf<Subtitle>()
             val seenLangs = mutableSetOf<String>()
 
             for (i in 0 until subsArray.size()) {
-                val item = subsArray.get(i).asJsonObject
-                val url = item.get("url")?.asString ?: continue
-                val langCode = item.get("lang")?.asString ?: "eng"
+                try {
+                val item = subsArray.get(i).asObjectOrNull() ?: continue
+                val url = item.str("url") ?: continue
+                val langCode = item.str("lang") ?: "eng"
 
                 if (seenLangs.add(langCode)) {
                     val displayName = when (langCode.lowercase()) {
@@ -722,9 +921,16 @@ object NxShaExtractor {
                     }
                     resultList.add(Subtitle(url = url, lang = langCode, label = displayName))
                 }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
             }
             resultList.sortBy { if (it.lang == "eng") "0" else if (it.lang == "hin") "1" else it.label }
             resultList
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fetchSubtitles error: ${e.message}", e)
             emptyList()
@@ -736,7 +942,7 @@ object NxShaExtractor {
         val subtitles: List<Subtitle>
     )
 
-    private fun querySourcesForScraper(
+    private suspend fun querySourcesForScraper(
         scraper: String,
         tmdbId: String,
         type: String,
@@ -745,6 +951,7 @@ object NxShaExtractor {
         embedUrl: String,
         isRetry: Boolean = false
     ): ScraperQueryResult {
+        val observedGeneration = keyGeneration.get()
         val currentKey = activeKey
         val payload = com.google.gson.JsonObject().apply {
             addProperty("provider", scraper)
@@ -767,36 +974,46 @@ object NxShaExtractor {
             .header("Origin", "https://nxsha.space")
             .build()
 
-        val (code, responseText) = DohTunnel.client.newCall(req).execute().use { res ->
-            Pair(res.code, res.body?.string() ?: "")
-        }
+        val (code, responseText) = executeCancellable(req)
+        currentCoroutineContext().ensureActive()
 
         if (code != 200) {
             if ((code == 400 || code == 403) && !isRetry) {
-                refreshActiveKey()
+                refreshKeyIfStale(observedGeneration)
                 return querySourcesForScraper(scraper, tmdbId, type, season, episode, embedUrl, true)
             }
             return ScraperQueryResult(emptyList(), emptyList())
         }
 
         if (!responseText.trimStart().startsWith("{")) return ScraperQueryResult(emptyList(), emptyList())
-        val json = JsonParser.parseString(responseText).asJsonObject
-        if (!json.has("_hash") || json.get("_hash").isJsonNull) return ScraperQueryResult(emptyList(), emptyList())
+        val json = parseJsonObject(responseText) ?: return ScraperQueryResult(emptyList(), emptyList())
+        val hash = json.str("_hash") ?: return ScraperQueryResult(emptyList(), emptyList())
 
-        val hash = json.get("_hash").asString
-        val decryptedJsonStr = decrypt(hash, currentKey)
-        val decryptedJson = JsonParser.parseString(decryptedJsonStr).asJsonObject
+        // A decrypt/parse failure almost always means the key rotated:
+        // refresh (validated against this very hash) and retry once.
+        val decryptedJson: JsonObject = try {
+            val decryptedJsonStr = decrypt(hash, currentKey)
+            parseJsonObject(decryptedJsonStr) ?: throw IllegalStateException("Decrypted payload is not a JSON object")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isRetry) {
+                Log.w(TAG, "Decrypt/parse failed for $scraper (${e.message}); refreshing key and retrying once")
+                refreshKeyIfStale(observedGeneration, knownHash = hash)
+                return querySourcesForScraper(scraper, tmdbId, type, season, episode, embedUrl, true)
+            }
+            return ScraperQueryResult(emptyList(), emptyList())
+        }
+        currentCoroutineContext().ensureActive()
 
         val sourcesList = mutableListOf<Pair<String, String>>()
-        if (decryptedJson.has("sources") && !decryptedJson.get("sources").isJsonNull) {
-            val sourcesElement = decryptedJson.get("sources")
-            if (sourcesElement.isJsonArray) {
-                val sourcesArray = sourcesElement.asJsonArray
-                for (i in 0 until sourcesArray.size()) {
-                    val src = sourcesArray.get(i).asJsonObject
-                    var url = src.get("url")?.asString ?: continue
-                    val isEmbed = src.has("isEmbed") && src.get("isEmbed").asBoolean
-                    if (isEmbed) continue
+        if (decryptedJson.get("sources")?.isJsonArray == true) {
+            val sourcesArray = decryptedJson.getAsJsonArray("sources")
+            for (i in 0 until sourcesArray.size()) {
+                try {
+                    val src = sourcesArray.get(i).asObjectOrNull() ?: continue
+                    var url = src.str("url") ?: continue
+                    if (src.bool("isEmbed")) continue
 
                     // Unwrap workers.dev/?url= wrapper if present
                     if (url.contains("workers.dev/?url=", ignoreCase = true)) {
@@ -822,10 +1039,10 @@ object NxShaExtractor {
                         url = resolvedCdn
                     }
 
-                    val quality = src.get("quality")?.asString ?: src.get("resolution")?.asString ?: ""
-                    val title = src.get("title")?.asString ?: src.get("name")?.asString ?: ""
-                    val lang = src.get("language")?.asString ?: src.get("lang")?.asString ?: ""
-                    val label = src.get("label")?.asString ?: ""
+                    val quality = src.str("quality") ?: src.str("resolution") ?: ""
+                    val title = src.str("title") ?: src.str("name") ?: ""
+                    val lang = src.str("language") ?: src.str("lang") ?: ""
+                    val label = src.str("label") ?: ""
                     val combinedRaw = listOf(quality, title, lang, label).filter { it.isNotBlank() }.joinToString(" ")
                     val cleanLabel = combinedRaw
                         .replace(Regex("""\b(?:4khdhub|k4khdhub|hdhub4u|hubcloud|hubdrive|hubcdn|moviesdrive|zipdisk|fsl|pixel|nxsha|castle|nitro|watchout|mahalala|streamflix)(?:\.[a-z]+)?\b""", RegexOption.IGNORE_CASE), "")
@@ -834,21 +1051,26 @@ object NxShaExtractor {
                         .replace(Regex("""\s+"""), " ")
                         .trim()
                     sourcesList.add(Pair(url, cleanLabel.ifBlank { combinedRaw }))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
                 }
             }
         }
 
         val subtitlesList = mutableListOf<Subtitle>()
-        if (decryptedJson.has("subtitles") && !decryptedJson.get("subtitles").isJsonNull) {
-            val subElement = decryptedJson.get("subtitles")
-            if (subElement.isJsonArray) {
-                val subArray = subElement.asJsonArray
-                for (i in 0 until subArray.size()) {
-                    val s = subArray.get(i).asJsonObject
-                    val url = s.get("url")?.asString ?: s.get("file")?.asString ?: continue
-                    val lang = s.get("lang")?.asString ?: "en"
-                    val label = s.get("label")?.asString ?: lang.uppercase()
+        if (decryptedJson.get("subtitles")?.isJsonArray == true) {
+            val subArray = decryptedJson.getAsJsonArray("subtitles")
+            for (i in 0 until subArray.size()) {
+                try {
+                    val s = subArray.get(i).asObjectOrNull() ?: continue
+                    val url = s.str("url") ?: s.str("file") ?: continue
+                    val lang = s.str("lang") ?: "en"
+                    val label = s.str("label") ?: lang.uppercase()
                     subtitlesList.add(Subtitle(url = url, lang = lang, label = label))
+                } catch (_: Exception) {
+                    continue
                 }
             }
         }
@@ -948,7 +1170,42 @@ object NxShaExtractor {
      * Fetches direct 4K/1080p/720p/480p download links for Android Download Manager via
      * k4khdhub, moviesdrive, and hdhub4u-direct (plus spytube.in/api/downloads fallback).
      */
+    // In-flight + short-lived memo for direct download links: the player
+    // race and the downloads sheet often ask for the same title within one
+    // extraction; they should share one network round-trip.
+    private val directLinksInFlight = ConcurrentHashMap<String, Deferred<List<HiCineDownloadLink>>>()
+    private val directLinksCache = ConcurrentHashMap<String, Pair<List<HiCineDownloadLink>, Long>>()
+    private const val DIRECT_LINKS_CACHE_TTL_MS = 10 * 60 * 1000L
+
     suspend fun fetchDirectDownloadLinks(
+        tmdbId: String,
+        isTv: Boolean,
+        season: Int?,
+        episode: Int?,
+        title: String? = null
+    ): List<HiCineDownloadLink> {
+        if (tmdbId.isBlank()) return emptyList()
+        val memoKey = "$tmdbId|$isTv|${season ?: -1}|${episode ?: -1}"
+        directLinksCache[memoKey]?.let { (cached, at) ->
+            if (System.currentTimeMillis() - at < DIRECT_LINKS_CACHE_TTL_MS) return cached
+        }
+        val deferred = directLinksInFlight.computeIfAbsent(memoKey) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
+                fetchDirectDownloadLinksInternal(tmdbId, isTv, season, episode, title)
+            }
+        }
+        return try {
+            val result = deferred.await()
+            if (result.isNotEmpty()) {
+                directLinksCache[memoKey] = Pair(result, System.currentTimeMillis())
+            }
+            result
+        } finally {
+            directLinksInFlight.remove(memoKey, deferred)
+        }
+    }
+
+    private suspend fun fetchDirectDownloadLinksInternal(
         tmdbId: String,
         isTv: Boolean,
         season: Int?,
@@ -972,36 +1229,42 @@ object NxShaExtractor {
             if (episode != null) sb.append("&episode=$episode")
             if (!title.isNullOrBlank()) sb.append("&title=${URLEncoder.encode(title, "UTF-8")}")
             val req = Request.Builder().url(sb.toString()).header("User-Agent", USER_AGENT).build()
-            val body = DohTunnel.client.newCall(req).execute().use { res ->
-                if (res.isSuccessful) res.body?.string() else null
-            }
-            if (!body.isNullOrBlank()) {
-                val json = JsonParser.parseString(body).asJsonObject
-                if (json.has("downloads") && json.get("downloads").isJsonArray) {
+            val (dlCode, body) = executeCancellable(req)
+            if (dlCode in 200..299 && body.isNotBlank()) {
+                val json = parseJsonObject(body)
+                if (json?.get("downloads")?.isJsonArray == true) {
                     val arr = json.getAsJsonArray("downloads")
                     for (i in 0 until arr.size()) {
-                        val d = arr.get(i).asJsonObject
-                        val dlUrl = d.get("downloadUrl")?.asString ?: d.get("directUrl")?.asString ?: continue
-                        val q = d.get("quality")?.asString ?: "1080p"
-                        val sz = d.get("size")?.asString ?: "Direct Download"
-                        val fmt = d.get("format")?.asString ?: d.get("description")?.asString ?: ""
-                        val lang = d.get("language")?.asString ?: ""
-                        val rawText = listOf(q, sz, fmt, lang).filter { it.isNotBlank() }.joinToString(" ")
-                        val parsed = parseDownloadInfo(rawText)
-                        links.add(
-                            HiCineDownloadLink(
-                                workerUrl = dlUrl,
-                                vcloudUrl = "",
-                                quality = q,
-                                size = sz,
-                                description = parsed.format,
-                                episodeNumber = episode,
-                                source = "SPYTube"
+                        try {
+                            val d = arr.get(i).asObjectOrNull() ?: continue
+                            val dlUrl = d.str("downloadUrl") ?: d.str("directUrl") ?: continue
+                            val q = d.str("quality") ?: "1080p"
+                            val sz = d.str("size") ?: "Direct Download"
+                            val fmt = d.str("format") ?: d.str("description") ?: ""
+                            val lang = d.str("language") ?: ""
+                            val rawText = listOf(q, sz, fmt, lang).filter { it.isNotBlank() }.joinToString(" ")
+                            val parsed = parseDownloadInfo(rawText)
+                            links.add(
+                                HiCineDownloadLink(
+                                    workerUrl = dlUrl,
+                                    vcloudUrl = "",
+                                    quality = q,
+                                    size = sz,
+                                    description = parsed.format,
+                                    episodeNumber = episode,
+                                    source = "SPYTube"
+                                )
                             )
-                        )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            continue
+                        }
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "spytube.in/api/downloads request failed: ${e.message}")
         }

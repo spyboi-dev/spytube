@@ -27,8 +27,12 @@ import kotlin.math.sin
 
 // ─── Shared gyro angle via CompositionLocal ──────────────────────────
 
-/** Shared gyro angle — provide once at root (MainActivity). */
-val LocalGyroAngle = compositionLocalOf { -45f }
+/**
+ * Shared gyro angle as State — provide once at root (MainActivity).
+ * Readers must read .value inside a draw/layout lambda so tilt updates
+ * invalidate draw only, never recompose the readers.
+ */
+val LocalGyroAngle = staticCompositionLocalOf<State<Float>> { mutableFloatStateOf(-45f) }
 
 internal fun unwrapShortestAngleDelta(currentUnwrappedDeg: Float, measuredDeg: Float): Float {
     var delta = (measuredDeg - currentUnwrappedDeg) % 360f
@@ -38,7 +42,7 @@ internal fun unwrapShortestAngleDelta(currentUnwrappedDeg: Float, measuredDeg: F
 }
 
 @Composable
-fun rememberGyroAngle(): Float {
+fun rememberGyroAngle(): State<Float> {
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotion()
     var unwrappedAngle by remember { mutableFloatStateOf(-45f) } // Studio top-left 135° light default
@@ -74,15 +78,14 @@ fun rememberGyroAngle(): Float {
         }
     }
 
-    if (reducedMotion) return -45f
+    val stillAngle = remember { mutableFloatStateOf(-45f) }
+    if (reducedMotion) return stillAngle
 
-    val smoothAngle by animateFloatAsState(
+    return animateFloatAsState(
         targetValue = unwrappedAngle,
         animationSpec = tween(durationMillis = 150),
         label = "gyroAngle"
     )
-
-    return smoothAngle
 }
 
 // ─── Shader-level refractive edge ────────────────────────────────────
@@ -96,10 +99,12 @@ fun Modifier.refractiveEdge(
     peakAlpha: Float = 0.55f,
     baseAlpha: Float = 0.04f
 ): Modifier {
-    val angle = LocalGyroAngle.current
+    val angleState = LocalGyroAngle.current
 
     return this.drawWithContent {
         drawContent()
+        // Deferred read: tilt changes redraw the edge without recomposing
+        val angle = angleState.value
 
         val w = size.width
         val h = size.height

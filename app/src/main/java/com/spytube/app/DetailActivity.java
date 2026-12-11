@@ -46,6 +46,9 @@ public class DetailActivity extends AppCompatActivity {
     private android.webkit.WebView trailerWebView;
     private boolean isMuted = true;
     private java.util.List<com.spytube.app.models.SeasonDetailResponse.Episode> currentSeasonEpisodes;
+    // Incremented per season request so a slow earlier response can never
+    // overwrite the season the user actually picked
+    private int seasonLoadGeneration;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,12 +56,10 @@ public class DetailActivity extends AppCompatActivity {
                 androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES);
         super.onCreate(savedInstanceState);
 
-        // Inject the native XML layout into Jetpack Compose for real glass interception
+        // Native layout directly; the XML back pill is the only chrome here
         android.view.View nativeRoot = getLayoutInflater().inflate(R.layout.activity_detail, null);
-        com.spytube.app.ui.components.DetailNavBar.setupOpticsGlassRoot(this, nativeRoot, () -> {
-            startAppLogic();
-            return kotlin.Unit.INSTANCE;
-        });
+        setContentView(nativeRoot);
+        startAppLogic();
 
         com.spytube.app.ui.theme.SystemUiHelper.hideStatusBar(getWindow());
     }
@@ -198,7 +199,7 @@ public class DetailActivity extends AppCompatActivity {
             }
             
             // Check if already downloaded
-            java.util.Map<String, String> downloadMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMeta(this, searchTitle);
+            java.util.Map<String, String> downloadMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMetaById(this, String.valueOf(media.id), media.isTv(), 0, 0, searchTitle);
             if (downloadMeta != null && downloadMeta.containsKey("downloadId")) {
                 new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
                     .setTitle("Delete Download")
@@ -295,7 +296,7 @@ public class DetailActivity extends AppCompatActivity {
         TextView badge = new TextView(this);
         badge.setText(label);
         badge.setTextColor(0xFFEAEAF2);
-        badge.setTextSize(10);
+        badge.setTextSize(11);
         badge.setTypeface(null, android.graphics.Typeface.BOLD);
         badge.setBackgroundResource(R.drawable.meta_tag_bg);
         badge.setPadding(dpToPx(7), dpToPx(2), dpToPx(7), dpToPx(2));
@@ -423,7 +424,7 @@ public class DetailActivity extends AppCompatActivity {
         
         String searchTitle = media.title != null ? media.title : media.name;
         if (!media.isTv() && searchTitle != null) {
-            java.util.Map<String, String> downloadMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMeta(this, searchTitle);
+            java.util.Map<String, String> downloadMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMetaById(this, String.valueOf(media.id), media.isTv(), 0, 0, searchTitle);
             if (downloadMeta != null) {
                 btnDownload.setImageResource(R.drawable.ic_delete);
                 btnDownload.setColorFilter(0xFFFFFFFF); // white delete icon
@@ -460,6 +461,10 @@ public class DetailActivity extends AppCompatActivity {
                             ImageView titleLogo = findViewById(R.id.title_logo);
                             TextView titleText = findViewById(R.id.title);
                             if (titleLogo == null || logoPath == null) return;
+                            // The logo replaces the text title visually; carry the
+                            // title as its description so it never vanishes for
+                            // screen readers
+                            titleLogo.setContentDescription(media.getDisplayTitle());
                             // Keep text title visible until the logo drawable has finished loading
                             titleLogo.setVisibility(View.VISIBLE);
                             titleLogo.setAlpha(0f);
@@ -507,6 +512,7 @@ public class DetailActivity extends AppCompatActivity {
                     @Override
                     public void onResponse(Call<com.spytube.app.models.TmdbResponse> call,
                                            Response<com.spytube.app.models.TmdbResponse> response) {
+                        if (isFinishing() || isDestroyed()) return;
                         if (response.isSuccessful() && response.body() != null
                                 && response.body().results != null && !response.body().results.isEmpty()) {
                             LinearLayout container = findViewById(R.id.similar_container);
@@ -604,6 +610,15 @@ public class DetailActivity extends AppCompatActivity {
         if (trailerKey == null) {
             for (com.spytube.app.models.VideosResponse.Video v : results) {
                 if ("YouTube".equals(v.site) && "Teaser".equals(v.type)) {
+                    trailerKey = v.key;
+                    break;
+                }
+            }
+        }
+        // Last resort: first YouTube video of any type
+        if (trailerKey == null) {
+            for (com.spytube.app.models.VideosResponse.Video v : results) {
+                if ("YouTube".equals(v.site)) {
                     trailerKey = v.key;
                     break;
                 }
@@ -727,6 +742,7 @@ public class DetailActivity extends AppCompatActivity {
                 .enqueue(new Callback<com.spytube.app.models.CreditsResponse>() {
                     @Override
                     public void onResponse(Call<com.spytube.app.models.CreditsResponse> call, Response<com.spytube.app.models.CreditsResponse> response) {
+                        if (isFinishing() || isDestroyed()) return;
                         if (response.isSuccessful() && response.body() != null) {
                             displayCast(response.body().cast);
                         }
@@ -758,6 +774,7 @@ public class DetailActivity extends AppCompatActivity {
         tmdbService.getTvDetails(media.id, ApiClient.getApiKey(this)).enqueue(new Callback<TvDetails>() {
             @Override
             public void onResponse(Call<TvDetails> call, Response<TvDetails> response) {
+                if (isFinishing() || isDestroyed()) return;
                 if (response.isSuccessful() && response.body() != null) {
                     displaySeasons(response.body());
                 }
@@ -765,6 +782,7 @@ public class DetailActivity extends AppCompatActivity {
 
             @Override
             public void onFailure(Call<TvDetails> call, Throwable t) {
+                if (isFinishing() || isDestroyed()) return;
                 Toast.makeText(DetailActivity.this, "Failed to load seasons", Toast.LENGTH_SHORT).show();
             }
         });
@@ -779,6 +797,10 @@ public class DetailActivity extends AppCompatActivity {
             media.name = details.name;
             TextView titleView = findViewById(R.id.title);
             if (titleView != null) titleView.setText(media.getDisplayTitle());
+            ImageView titleLogoView = findViewById(R.id.title_logo);
+            if (titleLogoView != null) {
+                titleLogoView.setContentDescription(media.getDisplayTitle());
+            }
         }
         if ((media.overview == null || media.overview.isEmpty()) && details.overview != null) {
             media.overview = details.overview;
@@ -854,6 +876,7 @@ public class DetailActivity extends AppCompatActivity {
 
     private void loadSeasonEpisodes(int seasonNumber) {
         if (episodesContainer == null) return;
+        final int generation = ++seasonLoadGeneration;
         episodesContainer.removeAllViews();
 
         // Show loading
@@ -861,7 +884,7 @@ public class DetailActivity extends AppCompatActivity {
         loading.setText("Loading episodes...");
         loading.setTextColor(getResources().getColor(R.color.text_secondary, null));
         loading.setTextSize(14);
-        loading.setPadding(0, 24, 0, 24);
+        loading.setPadding(0, dpToPx(24), 0, dpToPx(24));
         episodesContainer.addView(loading);
 
         tmdbService.getSeasonDetail(media.id, seasonNumber, ApiClient.getApiKey(this))
@@ -869,21 +892,49 @@ public class DetailActivity extends AppCompatActivity {
                     @Override
                     public void onResponse(Call<com.spytube.app.models.SeasonDetailResponse> call,
                                            Response<com.spytube.app.models.SeasonDetailResponse> response) {
+                        if (generation != seasonLoadGeneration || isFinishing() || isDestroyed()) return;
                         if (response.isSuccessful() && response.body() != null
                                 && response.body().episodes != null) {
                             currentSeasonEpisodes = response.body().episodes;
                             displayEpisodesList(response.body().episodes);
                         } else {
-                            // Fallback to simple numbered episodes
-                            displayEpisodesFallback(10);
+                            displayEpisodesError(seasonNumber);
                         }
                     }
 
                     @Override
                     public void onFailure(Call<com.spytube.app.models.SeasonDetailResponse> call, Throwable t) {
-                        displayEpisodesFallback(10);
+                        if (generation != seasonLoadGeneration || isFinishing() || isDestroyed()) return;
+                        displayEpisodesError(seasonNumber);
                     }
                 });
+    }
+
+    /** Honest failure state: never fabricate episodes that may not exist. */
+    private void displayEpisodesError(int seasonNumber) {
+        if (episodesContainer == null || isFinishing() || isDestroyed()) return;
+        episodesContainer.removeAllViews();
+
+        TextView error = new TextView(this);
+        error.setText("Couldn't load episodes");
+        error.setTextColor(0xFFC4C4D4);
+        error.setTextSize(15);
+        error.setPadding(0, dpToPx(16), 0, dpToPx(8));
+        episodesContainer.addView(error);
+
+        android.widget.Button retry = new android.widget.Button(this);
+        retry.setText("Retry");
+        retry.setTextColor(0xFFFF5252);
+        retry.setTextSize(14);
+        retry.setAllCaps(false);
+        retry.setMinHeight(dpToPx(48));
+        retry.setBackgroundResource(R.drawable.dropdown_pill_bg);
+        LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        retryLp.bottomMargin = dpToPx(16);
+        retry.setLayoutParams(retryLp);
+        retry.setOnClickListener(v -> loadSeasonEpisodes(seasonNumber));
+        episodesContainer.addView(retry);
     }
 
     private void displayEpisodesList(java.util.List<com.spytube.app.models.SeasonDetailResponse.Episode> episodes) {
@@ -916,12 +967,12 @@ public class DetailActivity extends AppCompatActivity {
             LinearLayout.LayoutParams thumbLp = new LinearLayout.LayoutParams(dpToPx(136), dpToPx(76));
             thumbLp.setMarginEnd(dp14);
             thumbFrame.setLayoutParams(thumbLp);
-            thumbFrame.setBackgroundColor(0xFF161620);
+            thumbFrame.setBackgroundColor(0xFF1A1A1F);
             thumbFrame.setClipToOutline(true);
             thumbFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpToPx(10));
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpToPx(12));
                 }
             });
 
@@ -930,10 +981,10 @@ public class DetailActivity extends AppCompatActivity {
             if (ep.stillPath != null) {
                 Glide.with(this)
                         .load("https://image.tmdb.org/t/p/w300" + ep.stillPath)
-                        .placeholder(android.R.color.darker_gray)
+                        .placeholder(new android.graphics.drawable.ColorDrawable(0xFF1A1A1F))
                         .into(thumb);
             } else {
-                thumb.setBackgroundColor(0xFF1A1A24);
+                thumb.setBackgroundColor(0xFF1A1A1F);
                 thumb.setImageDrawable(null);
             }
             thumbFrame.addView(thumb, new android.widget.FrameLayout.LayoutParams(
@@ -963,7 +1014,7 @@ public class DetailActivity extends AppCompatActivity {
                 TextView runtimeBadge = new TextView(this);
                 runtimeBadge.setText(ep.runtime + "m");
                 runtimeBadge.setTextColor(0xFFFFFFFF);
-                runtimeBadge.setTextSize(10);
+                runtimeBadge.setTextSize(11);
                 runtimeBadge.setTypeface(null, android.graphics.Typeface.BOLD);
                 runtimeBadge.setBackgroundResource(R.drawable.glisse_rating_pill);
                 runtimeBadge.setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2));
@@ -1020,7 +1071,7 @@ public class DetailActivity extends AppCompatActivity {
             final int dlEpNum = ep.episodeNumber;
             final String targetEpTitle = "S" + selectedSeason + " E" + dlEpNum + " • " + searchTitle;
             
-            java.util.Map<String, String> epMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMeta(this, targetEpTitle);
+            java.util.Map<String, String> epMeta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMetaById(this, String.valueOf(media.id), true, selectedSeason, dlEpNum, targetEpTitle);
             boolean isDownloaded = (epMeta != null);
             
             if (isDownloaded) {
@@ -1033,9 +1084,9 @@ public class DetailActivity extends AppCompatActivity {
                 dlBtn.setAlpha(0.92f);
             }
             
-            dlBtn.setPadding(dp8, dp8, dp8, dp8);
+            dlBtn.setPadding(dp12, dp12, dp12, dp12);
             dlBtn.setBackground(getResources().getDrawable(R.drawable.glisse_pill_glass, getTheme()));
-            LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dpToPx(36), dpToPx(36));
+            LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dpToPx(48), dpToPx(48));
             dlLp.setMarginStart(dp8);
             dlBtn.setLayoutParams(dlLp);
             
@@ -1102,35 +1153,6 @@ public class DetailActivity extends AppCompatActivity {
         }
     }
 
-    /** Fallback when TMDB season detail fails — simple numbered list */
-    private void displayEpisodesFallback(int episodeCount) {
-        if (episodesContainer == null) return;
-        episodesContainer.removeAllViews();
-
-        for (int i = 1; i <= episodeCount; i++) {
-            TextView item = new TextView(this);
-            item.setText("Episode " + i);
-            item.setTextColor(getResources().getColor(R.color.text_primary, null));
-            item.setTextSize(15);
-            item.setPadding(0, dpToPx(14), 0, dpToPx(14));
-
-            final int ep = i;
-            item.setOnClickListener(v -> {
-                selectedEpisode = ep;
-                playContent();
-            });
-
-            episodesContainer.addView(item);
-
-            // Divider
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(1)));
-            divider.setBackgroundColor(0x15FFFFFF);
-            episodesContainer.addView(divider);
-        }
-    }
-
     private int dpToPx(int dp) {
         return (int) (dp * getResources().getDisplayMetrics().density);
     }
@@ -1145,7 +1167,7 @@ public class DetailActivity extends AppCompatActivity {
             if (media.isTv()) {
                 checkTitle = "S" + selectedSeason + " E" + selectedEpisode + " • " + searchTitle;
             }
-            java.util.Map<String, String> meta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMeta(this, checkTitle);
+            java.util.Map<String, String> meta = com.spytube.app.models.HiCineDownloadManager.INSTANCE.getCompletedDownloadMetaById(this, String.valueOf(media.id), media.isTv(), selectedSeason, selectedEpisode, checkTitle);
             if (meta != null && meta.containsKey("localUri")) {
                 localUri = meta.get("localUri");
             }
@@ -1382,7 +1404,7 @@ public class DetailActivity extends AppCompatActivity {
 
             android.widget.FrameLayout posterFrame = new android.widget.FrameLayout(ctx);
             posterFrame.setLayoutParams(new LinearLayout.LayoutParams(cardW, cardH));
-            posterFrame.setBackgroundColor(0xFF161620);
+            posterFrame.setBackgroundColor(0xFF1A1A1F);
             posterFrame.setClipToOutline(true);
             posterFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
@@ -1398,7 +1420,7 @@ public class DetailActivity extends AppCompatActivity {
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
 
             TextView ratingBadge = new TextView(ctx);
-            ratingBadge.setTextSize(10);
+            ratingBadge.setTextSize(11);
             ratingBadge.setTypeface(null, android.graphics.Typeface.BOLD);
             ratingBadge.setBackgroundResource(R.drawable.glisse_rating_pill);
             ratingBadge.setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2));

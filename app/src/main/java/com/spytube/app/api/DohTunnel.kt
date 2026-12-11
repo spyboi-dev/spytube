@@ -19,7 +19,12 @@ import java.util.concurrent.TimeUnit
  *   3. Quad9 (9.9.9.9)      — security-focused, malware filtering skipped for our use
  *   4. System DNS            — last resort (ISP may have poisoned this)
  *
- * Also enforces TLS 1.3 to hamper SNI-based DPI inspection (Layer 2).
+ * The last resolver that answered successfully is tried first on the next
+ * lookup (per-session health cache), so a dead or blocked resolver is paid
+ * for once, not on every request.
+ *
+ * TLS uses the platform trust manager and OkHttp's default hostname
+ * verification. Cleartext is not offered on this client.
  */
 object DohTunnel {
 
@@ -43,6 +48,10 @@ object DohTunnel {
         }
     }
 
+    /** Index of the resolver that last answered; tried first next time. */
+    @Volatile
+    private var lastWorkingResolverIndex = 0
+
     /** Try multiple DoH servers in order; falls back to system DNS if all fail */
     val resolver: Dns by lazy {
         val cloudflare = buildDoh("https://1.1.1.1/dns-query", "1.1.1.1", "1.0.0.1")
@@ -54,10 +63,15 @@ object DohTunnel {
 
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
-                for (doh in servers) {
+                val start = lastWorkingResolverIndex.coerceIn(0, servers.lastIndex)
+                for (offset in servers.indices) {
+                    val index = (start + offset) % servers.size
                     try {
-                        val result = doh.lookup(hostname)
-                        if (result.isNotEmpty()) return result
+                        val result = servers[index].lookup(hostname)
+                        if (result.isNotEmpty()) {
+                            lastWorkingResolverIndex = index
+                            return result
+                        }
                     } catch (_: Exception) { /* try next server */ }
                 }
                 // Final fallback — system DNS (may be poisoned by ISP)
@@ -75,23 +89,16 @@ object DohTunnel {
 
     private val sharedPool = ConnectionPool(32, 5, TimeUnit.MINUTES)
 
-    /** Shared OkHttpClient with DoH + TLS 1.3 enforcement and unsafe TrustManager */
+    /**
+     * Shared OkHttpClient with DoH + TLS 1.2/1.3.
+     * Certificate validation and hostname verification are the platform
+     * defaults (no custom TrustManager / HostnameVerifier is installed).
+     */
     val client: OkHttpClient by lazy {
-        val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
-        })
-        val sslContext = javax.net.ssl.SSLContext.getInstance("SSL")
-        sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-        val sslSocketFactory = sslContext.socketFactory
-
         OkHttpClient.Builder()
-            .sslSocketFactory(sslSocketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
-            .hostnameVerifier { _, _ -> true }
             .dns(resolver)
             .connectionPool(sharedPool)
-            .connectionSpecs(listOf(tlsSpec, ConnectionSpec.CLEARTEXT))
+            .connectionSpecs(listOf(tlsSpec))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

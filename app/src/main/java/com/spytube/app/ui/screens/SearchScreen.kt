@@ -3,9 +3,7 @@ package com.spytube.app.ui.screens
 import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -18,8 +16,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,15 +32,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -49,11 +50,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.spytube.app.R
 import com.spytube.app.api.ApiClient
+import com.spytube.app.models.ContentPreloader
 import com.spytube.app.models.MediaItem
-import androidx.compose.foundation.border
 import com.spytube.app.ui.components.GlassMaterial
+import com.spytube.app.ui.components.rememberShimmerBrush
 import com.spytube.app.ui.components.safeGlass
 import com.spytube.app.ui.components.safeLayerBackdrop
 import com.spytube.app.ui.theme.Black
@@ -63,13 +64,17 @@ import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
-import com.spytube.app.ui.theme.rememberReducedMotion
+import com.spytube.app.ui.theme.focusRing
+import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.safeTopBarPadding
 import com.spytube.app.ui.theme.tabularNums
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 @Composable
 fun SearchScreen(
@@ -81,21 +86,30 @@ fun SearchScreen(
     var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
+    var hasError by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    var recents by remember { mutableStateOf(loadRecents(context)) }
 
     fun performSearch(text: String) {
         if (text.length < 2) {
             results = emptyList()
             hasSearched = false
+            hasError = false
             return
         }
 
-        scope.launch {
+        // Cancel the in-flight search so a slow stale response can never
+        // overwrite a newer query's results
+        searchJob?.cancel()
+        searchJob = scope.launch {
             try {
                 isLoading = true
+                hasError = false
+                var failed = false
                 val items = withContext(Dispatchers.IO) {
                     val tmdbService = ApiClient.getTmdbService()
                     val apiKey = ApiClient.getApiKey(context)
@@ -104,18 +118,27 @@ fun SearchScreen(
                     if (response.isSuccessful) {
                         response.body()?.results?.filter {
                             it.posterPath != null && (it.mediaType == "movie" || it.mediaType == "tv")
-                        }?.distinctBy { it.id } ?: emptyList()
+                        }?.distinctBy { it.mediaKey } ?: emptyList()
                     } else {
+                        failed = true
                         emptyList()
                     }
                 }
-                results = items
+                if (failed) {
+                    hasError = true
+                } else {
+                    results = items
+                    recents = saveRecent(context, text)
+                }
                 hasSearched = true
                 isLoading = false
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("SearchScreen", "Search error", e)
                 isLoading = false
                 hasSearched = true
+                hasError = true
             }
         }
     }
@@ -145,19 +168,27 @@ fun SearchScreen(
             val state = when {
                 isLoading && results.isEmpty() -> SearchState.LOADING
                 results.isNotEmpty() -> SearchState.RESULTS
+                hasError -> SearchState.ERROR
                 hasSearched && results.isEmpty() -> SearchState.EMPTY
                 else -> SearchState.IDLE
             }
 
             when (state) {
-                SearchState.IDLE -> IdleContent(extColors = extColors)
+                SearchState.IDLE -> IdleContent(
+                    extColors = extColors,
+                    recents = recents,
+                    onChipTap = { query = it }
+                )
                 SearchState.LOADING -> LoadingContent(extColors)
                 SearchState.RESULTS -> ResultsList(results, extColors, onMediaClick)
                 SearchState.EMPTY -> EmptyContent(extColors)
+                SearchState.ERROR -> ErrorContent(
+                    extColors = extColors,
+                    onRetry = { performSearch(query) }
+                )
             }
         }
 
-        // ── Bottom search bar (GlassMaterial.Chrome + 48dp Clear target) ──
         BottomSearchBar(
             query = query,
             onQueryChange = { query = it },
@@ -175,10 +206,33 @@ fun SearchScreen(
     }
 }
 
-private enum class SearchState { IDLE, LOADING, RESULTS, EMPTY }
+private enum class SearchState { IDLE, LOADING, RESULTS, EMPTY, ERROR }
+
+private fun loadRecents(context: android.content.Context): List<String> {
+    val raw = context.getSharedPreferences("search_recents", android.content.Context.MODE_PRIVATE)
+        .getString("queries", null) ?: return emptyList()
+    return try {
+        val array = JSONArray(raw)
+        List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveRecent(context: android.content.Context, query: String): List<String> {
+    val trimmed = query.trim()
+    if (trimmed.length < 2) return loadRecents(context)
+    val updated = (listOf(trimmed) + loadRecents(context).filter {
+        !it.equals(trimmed, ignoreCase = true)
+    }).take(8)
+    context.getSharedPreferences("search_recents", android.content.Context.MODE_PRIVATE)
+        .edit()
+        .putString("queries", JSONArray(updated).toString())
+        .apply()
+    return updated
+}
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Bottom search bar (GlassMaterial.Chrome, >= 48dp hit targets) ────────────
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
 private fun BottomSearchBar(
@@ -194,23 +248,25 @@ private fun BottomSearchBar(
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     val isKeyboardVisible = imeBottom > 0
+    // Offset, not padding: the IME lift is a visual move, and animating
+    // padding would relayout the bar every frame.
+    val navLift by animateDpAsState(
+        targetValue = if (isKeyboardVisible) 0.dp else 76.dp,
+        animationSpec = tween(SpyTubeMotion.DurationBase, easing = SpyTubeMotion.EaseOutStrong),
+        label = "searchBarNavLift"
+    )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (isKeyboardVisible) {
-                    Modifier
-                        .imePadding()
-                        .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.sm)
-                } else {
-                    Modifier
-                        .navigationBarsPadding()
-                        .padding(horizontal = SpyTubeSpacing.lg)
-                        .padding(top = SpyTubeSpacing.md, bottom = 84.dp)
-                }
+                if (isKeyboardVisible) Modifier.imePadding()
+                else Modifier.navigationBarsPadding()
             )
-            .height(52.dp)
+            .padding(horizontal = SpyTubeSpacing.lg)
+            .padding(top = SpyTubeSpacing.md, bottom = SpyTubeSpacing.sm)
+            .offset(y = -navLift)
+            .heightIn(min = 52.dp)
             .shadow(
                 elevation = 16.dp,
                 shape = SpyTubeRadius.pill,
@@ -264,8 +320,16 @@ private fun BottomSearchBar(
             if (query.isNotEmpty()) {
                 AnimatedVisibility(
                     visible = true,
-                    enter = fadeIn(tween(SpyTubeMotion.DurationFast)) + scaleIn(tween(SpyTubeMotion.DurationFast)),
-                    exit = fadeOut(tween(SpyTubeMotion.DurationFast)) + scaleOut(tween(SpyTubeMotion.DurationFast))
+                    enter = fadeIn(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong)) +
+                        scaleIn(
+                            animationSpec = tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong),
+                            initialScale = 0.9f
+                        ),
+                    exit = fadeOut(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong)) +
+                        scaleOut(
+                            animationSpec = tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong),
+                            targetScale = 0.9f
+                        )
                 ) {
                     if (isLoading) {
                         Box(
@@ -283,10 +347,11 @@ private fun BottomSearchBar(
                         Box(
                             modifier = Modifier
                                 .size(SpyTubeSpacing.MinTouchTarget)
+                                .focusRing(CircleShape)
                                 .clip(CircleShape)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = LocalIndication.current,
+                                    indication = null,
                                     role = Role.Button
                                 ) { onClear() },
                             contentAlignment = Alignment.Center
@@ -302,7 +367,7 @@ private fun BottomSearchBar(
                 }
             } else {
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_sparkle),
+                    imageVector = Icons.Rounded.Search,
                     contentDescription = "Search",
                     tint = extColors.textMuted,
                     modifier = Modifier.size(20.dp)
@@ -315,8 +380,25 @@ private fun BottomSearchBar(
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Idle ─────────────────────────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IdleContent(extColors: SpyTubeExtendedColors) {
+private fun IdleContent(
+    extColors: SpyTubeExtendedColors,
+    recents: List<String>,
+    onChipTap: (String) -> Unit
+) {
+    val trendingTitles = remember {
+        ContentPreloader.trendingItems
+            ?.mapNotNull { it.displayTitle?.takeIf { t -> t.isNotBlank() } }
+            ?.distinct()
+            ?.take(8)
+            ?: emptyList()
+    }
+    val genres = listOf(
+        "Action", "Comedy", "Drama", "Horror",
+        "Sci-Fi", "Romance", "Thriller", "Animation"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -336,6 +418,80 @@ private fun IdleContent(extColors: SpyTubeExtendedColors) {
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center
         )
+
+        if (recents.isNotEmpty()) {
+            IdleChipSection(
+                title = "Recent",
+                chips = recents,
+                extColors = extColors,
+                onChipTap = onChipTap
+            )
+        }
+        if (trendingTitles.isNotEmpty()) {
+            IdleChipSection(
+                title = "Trending",
+                chips = trendingTitles,
+                extColors = extColors,
+                onChipTap = onChipTap
+            )
+        }
+        IdleChipSection(
+            title = "Browse genres",
+            chips = genres,
+            extColors = extColors,
+            onChipTap = onChipTap
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IdleChipSection(
+    title: String,
+    chips: List<String>,
+    extColors: SpyTubeExtendedColors,
+    onChipTap: (String) -> Unit
+) {
+    Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
+    Text(
+        text = title,
+        color = extColors.textPrimary,
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)
+    ) {
+        chips.forEach { chip ->
+            val chipInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = SpyTubeSpacing.MinTouchTarget)
+                    .semantics(mergeDescendants = true) {}
+                    .focusRing(SpyTubeRadius.pill)
+                    .pressableScale(chipInteraction, targetScale = 0.96f)
+                    .clip(SpyTubeRadius.pill)
+                    .background(extColors.cardBgAlt)
+                    .clickable(
+                        interactionSource = chipInteraction,
+                        indication = null,
+                        role = Role.Button
+                    ) { onChipTap(chip) }
+                    .padding(horizontal = SpyTubeSpacing.lg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = chip,
+                    color = extColors.textPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -344,22 +500,7 @@ private fun IdleContent(extColors: SpyTubeExtendedColors) {
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
 private fun LoadingContent(extColors: SpyTubeExtendedColors) {
-    val reducedMotion = rememberReducedMotion()
-    val shimmerAlpha = if (reducedMotion) {
-        0.55f
-    } else {
-        val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
-        val animatedAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.75f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "shimmerAlpha"
-        )
-        animatedAlpha
-    }
+    val shimmerBrush = rememberShimmerBrush()
 
     Column(
         modifier = Modifier
@@ -378,16 +519,16 @@ private fun LoadingContent(extColors: SpyTubeExtendedColors) {
                         .width(136.dp)
                         .aspectRatio(16f / 9f)
                         .clip(SpyTubeRadius.sm)
-                        .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
+                        .background(shimmerBrush)
                 )
                 Spacer(Modifier.width(SpyTubeSpacing.lg))
                 Column(modifier = Modifier.weight(1f)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
-                            .height(14.dp)
+                            .height(20.dp)
                             .clip(SpyTubeRadius.xs)
-                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
+                            .background(shimmerBrush)
                     )
                     Spacer(Modifier.height(SpyTubeSpacing.sm))
                     Box(
@@ -395,7 +536,7 @@ private fun LoadingContent(extColors: SpyTubeExtendedColors) {
                             .fillMaxWidth(0.5f)
                             .height(11.dp)
                             .clip(SpyTubeRadius.xs)
-                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
+                            .background(shimmerBrush)
                     )
                     Spacer(Modifier.height(6.dp))
                     Box(
@@ -403,7 +544,7 @@ private fun LoadingContent(extColors: SpyTubeExtendedColors) {
                             .width(48.dp)
                             .height(11.dp)
                             .clip(SpyTubeRadius.xs)
-                            .background(extColors.cardBgAlt.copy(alpha = shimmerAlpha))
+                            .background(shimmerBrush)
                     )
                 }
             }
@@ -433,7 +574,7 @@ private fun ResultsList(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 160.dp),
+        contentPadding = PaddingValues(bottom = SpyTubeSpacing.NavClearance + 72.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
@@ -508,7 +649,7 @@ private fun SectionLabel(
         ) {
             Text(
                 text = "$count",
-                color = extColors.accentRed,
+                color = extColors.accentRedText,
                 style = MaterialTheme.typography.labelMedium.tabularNums()
             )
         }
@@ -526,12 +667,23 @@ private fun SearchResultCard(
         ?: item.posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
     var imageFailed by remember(backdropUrl) { mutableStateOf(false) }
 
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowTitle = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
+    val rowDescription = buildString {
+        append(rowTitle)
+        append(if (item.isTv) ", TV Series" else ", Movie")
+        item.year?.takeIf { it != "N/A" && it.isNotBlank() }?.let { append(", $it") }
+        if (item.voteAverage > 0.0) append(", rated ${item.rating}")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = rowDescription }
+            .focusRing(SpyTubeRadius.sm)
+            .pressableScale(rowInteraction, targetScale = 0.98f)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = LocalIndication.current,
+                interactionSource = rowInteraction,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
@@ -544,8 +696,7 @@ private fun SearchResultCard(
                 .width(136.dp)
                 .aspectRatio(16f / 9f)
                 .clip(SpyTubeRadius.sm)
-                .background(extColors.cardBgAlt)
-                .border(0.5.dp, extColors.cardBorder, SpyTubeRadius.sm),
+                .background(extColors.cardBgAlt),
             contentAlignment = Alignment.Center
         ) {
             if (backdropUrl != null && !imageFailed) {
@@ -554,7 +705,7 @@ private fun SearchResultCard(
                         .data(backdropUrl)
                         .crossfade(200)
                         .build(),
-                    contentDescription = item.displayTitle,
+                    contentDescription = null,
                     onError = { imageFailed = true },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -568,18 +719,6 @@ private fun SearchResultCard(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Black.copy(alpha = 0.45f))
-                        )
-                    )
-            )
-
             // Media type badge (locked single brand accent; no purple escape)
             Box(
                 modifier = Modifier
@@ -589,11 +728,6 @@ private fun SearchResultCard(
                     .background(
                         if (item.isTv) extColors.cardBg.copy(alpha = 0.88f)
                         else extColors.accentRed.copy(alpha = 0.90f)
-                    )
-                    .border(
-                        0.5.dp,
-                        if (item.isTv) extColors.cardBorder else extColors.accentRed,
-                        SpyTubeRadius.xs
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
@@ -650,7 +784,7 @@ private fun SearchResultCard(
                         tint = extColors.accentGold,
                         modifier = Modifier.size(14.dp)
                     )
-                    Spacer(Modifier.width(3.dp))
+                    Spacer(Modifier.width(SpyTubeSpacing.xxs))
                     Text(
                         text = item.rating,
                         color = extColors.textPrimary,
@@ -661,7 +795,7 @@ private fun SearchResultCard(
             } else {
                 Text(
                     text = "New",
-                    color = extColors.accentGreen,
+                    color = extColors.accentRedText,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -701,6 +835,55 @@ private fun EmptyContent(extColors: SpyTubeExtendedColors) {
                 color = extColors.textMuted,
                 style = MaterialTheme.typography.bodyMedium
             )
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Error state (distinct from empty: the request failed, not zero matches) ──
+// ══════════════════════════════════════════════════════════════════════════════
+@Composable
+private fun ErrorContent(
+    extColors: SpyTubeExtendedColors,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(SpyTubeSpacing.xxl),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm)
+        ) {
+            Icon(
+                Icons.Rounded.SearchOff,
+                contentDescription = null,
+                tint = extColors.textMuted,
+                modifier = Modifier.size(56.dp)
+            )
+            Text(
+                text = "Couldn't load results",
+                color = extColors.textPrimary,
+                style = MaterialTheme.typography.titleLarge
+            )
+            Text(
+                text = "Tap Retry to try again.",
+                color = extColors.textMuted,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = SpyTubeSpacing.MinTouchTarget),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = extColors.accentRed,
+                    contentColor = extColors.onAccent
+                )
+            ) {
+                Text(text = "Retry", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

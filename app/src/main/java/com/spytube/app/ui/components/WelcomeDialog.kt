@@ -105,7 +105,7 @@ fun WelcomeDialogOverlay(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SpyTubeSpacing.MinTouchTarget),
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.md,
                     border = BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -132,7 +132,7 @@ fun WelcomeDialogOverlay(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SpyTubeSpacing.MinTouchTarget),
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.md,
                     border = BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -157,7 +157,7 @@ fun WelcomeDialogOverlay(
                     onClick = onDismiss,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SpyTubeSpacing.MinTouchTarget),
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.pill,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentRed,

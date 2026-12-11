@@ -1,7 +1,6 @@
 package com.spytube.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -13,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,22 +21,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.spytube.app.models.FavoritesManager
+import com.spytube.app.models.GlobalNavState
 import com.spytube.app.models.MediaItem
 import com.spytube.app.ui.theme.Black
 import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.focusRing
 import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.safeTopBarPadding
 
@@ -79,7 +81,6 @@ fun MyListScreen(
                             .padding(horizontal = SpyTubeSpacing.xxl)
                             .clip(SpyTubeRadius.xl)
                             .background(colors.cardBg)
-                            .border(0.5.dp, colors.cardBorder, SpyTubeRadius.xl)
                             .padding(SpyTubeSpacing.xxl)
                     ) {
                         Icon(
@@ -100,6 +101,20 @@ fun MyListScreen(
                             color = colors.textMuted,
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
+                        Button(
+                            onClick = { GlobalNavState.currentTab.value = 1 },
+                            modifier = Modifier.heightIn(min = SpyTubeSpacing.MinTouchTarget),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentRed,
+                                contentColor = colors.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = "Browse Movies",
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             } else {
@@ -108,115 +123,113 @@ fun MyListScreen(
                     contentPadding = PaddingValues(
                         start = SpyTubeSpacing.md,
                         end = SpyTubeSpacing.md,
-                        bottom = 112.dp
+                        bottom = SpyTubeSpacing.NavClearance +
+                            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     ),
                     horizontalArrangement = Arrangement.spacedBy(SpyTubeSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(SpyTubeSpacing.md),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(favorites, key = { it.id }) { item ->
+                    items(favorites, key = { it.mediaKey }) { item ->
                         val interactionSource = remember { MutableInteractionSource() }
                         var posterFailed by remember(item.posterPath) { mutableStateOf(false) }
+                        val itemTitle = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
+                        val itemDescription = buildString {
+                            append(itemTitle)
+                            if (item.voteAverage > 0.0) append(", rated ${item.rating}")
+                            item.year?.takeIf { it != "N/A" && it.isNotBlank() }?.let {
+                                append(", $it")
+                            }
+                        }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pressableScale(interactionSource, targetScale = 0.96f)
-                                .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    role = Role.Button
-                                ) { onMediaClick(item) }
-                        ) {
-                            Box(
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(2f / 3f)
-                                    .shadow(6.dp, SpyTubeRadius.md, spotColor = Black)
-                                    .clip(SpyTubeRadius.md)
-                                    .background(colors.cardBg)
-                                    .border(
-                                        width = 0.5.dp,
-                                        color = colors.cardBorder,
-                                        shape = SpyTubeRadius.md
-                                    )
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = itemDescription
+                                    }
+                                    .focusRing(SpyTubeRadius.md)
+                                    .pressableScale(interactionSource, targetScale = 0.96f)
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        role = Role.Button
+                                    ) { onMediaClick(item) }
                             ) {
-                                if (!item.posterPath.isNullOrEmpty() && !posterFailed) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data("https://image.tmdb.org/t/p/w342" + item.posterPath)
-                                            .crossfade(240)
-                                            .build(),
-                                        contentDescription = item.displayTitle,
-                                        onError = { posterFailed = true },
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Movie,
-                                        contentDescription = null,
-                                        tint = colors.textMuted,
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .align(Alignment.Center)
-                                    )
-                                }
-
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
-                                        .align(Alignment.BottomCenter)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(Color.Transparent, Black.copy(alpha = 0.55f))
-                                            )
-                                        )
-                                )
-
-                                // Full 48dp hit box around 32dp glass remove pill
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(SpyTubeSpacing.MinTouchTarget)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            role = Role.Button
-                                        ) {
-                                            FavoritesManager.removeFromList(context, item.id)
-                                            favorites = FavoritesManager.getList(context)
-                                        },
-                                    contentAlignment = Alignment.TopEnd
+                                        .aspectRatio(2f / 3f)
+                                        .clip(SpyTubeRadius.md)
+                                        .background(colors.cardBg)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(SpyTubeSpacing.xs)
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(Black.copy(alpha = 0.65f))
-                                            .border(0.5.dp, colors.cardBorder, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                    if (!item.posterPath.isNullOrEmpty() && !posterFailed) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data("https://image.tmdb.org/t/p/w342" + item.posterPath)
+                                                .crossfade(240)
+                                                .build(),
+                                            contentDescription = null,
+                                            onError = { posterFailed = true },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
                                         Icon(
-                                            imageVector = Icons.Rounded.BookmarkRemove,
-                                            contentDescription = "Remove from My List",
-                                            tint = colors.accentRed,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = Icons.Rounded.Movie,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .align(Alignment.Center)
                                         )
                                     }
                                 }
+
+                                Text(
+                                    text = itemTitle,
+                                    color = colors.textPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 6.dp, start = SpyTubeSpacing.xxs)
+                                )
                             }
 
-                            Text(
-                                text = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
-                                color = colors.textPrimary,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 6.dp, start = SpyTubeSpacing.xxs)
-                            )
+                            // Full 48dp hit box around 32dp remove pill (separate stop)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(SpyTubeSpacing.MinTouchTarget)
+                                    .semantics(mergeDescendants = true) {}
+                                    .focusRing(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Button
+                                    ) {
+                                        FavoritesManager.removeFromList(context, item)
+                                        favorites = FavoritesManager.getList(context)
+                                    },
+                                contentAlignment = Alignment.TopEnd
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(SpyTubeSpacing.xs)
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BookmarkRemove,
+                                        contentDescription = "Remove from My List",
+                                        tint = colors.accentRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

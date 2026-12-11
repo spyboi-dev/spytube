@@ -66,6 +66,16 @@ public class LivePlayerActivity extends AppCompatActivity {
     private static final int MAX_RETRIES = 5;
     private int retryCount = 0;
     private boolean isRetrying = false;
+    // Retry budget resets only after 30s of continuous READY, so a stream
+    // flapping READY->error cannot retry forever.
+    private long readySinceMs = 0L;
+    private boolean wasPlayingBeforePause = false;
+    private final Runnable resetRetryRunnable = () -> {
+        if (readySinceMs > 0 && System.currentTimeMillis() - readySinceMs >= 30_000L) {
+            retryCount = 0;
+            isRetrying = false;
+        }
+    };
     private DefaultHttpDataSource.Factory dataSourceFactory;
 
     @OptIn(markerClass = UnstableApi.class)
@@ -194,14 +204,22 @@ public class LivePlayerActivity extends AppCompatActivity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) {
-                    retryCount = 0;
-                    isRetrying = false;
+                    if (readySinceMs == 0L) {
+                        readySinceMs = System.currentTimeMillis();
+                        handler.removeCallbacks(resetRetryRunnable);
+                        handler.postDelayed(resetRetryRunnable, 30_000L);
+                    }
                     errorLayout.setVisibility(View.GONE);
                     btnPlayPause.setImageResource(
                             player.isPlaying() ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
                 } else if (state == Player.STATE_BUFFERING && isRetrying) {
+                    readySinceMs = 0L;
+                    handler.removeCallbacks(resetRetryRunnable);
                     showError("Retrying...",
                             "Attempt " + retryCount + " of " + MAX_RETRIES + "  •  Reconnecting...");
+                } else if (state != Player.STATE_READY) {
+                    readySinceMs = 0L;
+                    handler.removeCallbacks(resetRetryRunnable);
                 }
             }
 
@@ -253,11 +271,11 @@ public class LivePlayerActivity extends AppCompatActivity {
     }
 
     private void hideControls() {
-        scrim.animate().alpha(0f).setDuration(300)
+        scrim.animate().alpha(0f).setDuration(160)
                 .withEndAction(() -> scrim.setVisibility(View.GONE)).start();
-        topBar.animate().alpha(0f).setDuration(300)
+        topBar.animate().alpha(0f).setDuration(160)
                 .withEndAction(() -> topBar.setVisibility(View.GONE)).start();
-        centerControls.animate().alpha(0f).setDuration(300)
+        centerControls.animate().alpha(0f).setDuration(160)
                 .withEndAction(() -> centerControls.setVisibility(View.GONE)).start();
         controlsVisible = false;
         handler.removeCallbacks(hideControlsRunnable);
@@ -362,8 +380,19 @@ public class LivePlayerActivity extends AppCompatActivity {
         }
     }
 
-    @Override protected void onPause() { super.onPause(); if (player != null) player.pause(); }
-    @Override protected void onResume() { super.onResume(); if (player != null) player.play(); }
+    @Override protected void onPause() {
+        super.onPause();
+        if (player != null) {
+            wasPlayingBeforePause = player.isPlaying();
+            player.pause();
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // Restore the user's intent: a stream they paused stays paused.
+        if (player != null && wasPlayingBeforePause) player.play();
+    }
     @Override protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);

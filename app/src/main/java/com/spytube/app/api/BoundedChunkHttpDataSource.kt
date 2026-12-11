@@ -66,6 +66,15 @@ class BoundedChunkHttpDataSource private constructor(
             DohTunnel.client.newBuilder()
                 .followRedirects(false)
                 .followSslRedirects(false)
+                // Streaming only: some media origins still serve plain HTTP.
+                // The API client (DohTunnel.client) stays TLS-only; media
+                // bytes carry no credentials.
+                .connectionSpecs(
+                    listOf(
+                        okhttp3.ConnectionSpec.MODERN_TLS,
+                        okhttp3.ConnectionSpec.CLEARTEXT
+                    )
+                )
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
                 .build()
@@ -186,13 +195,17 @@ class BoundedChunkHttpDataSource private constructor(
 
         val propsSnapshot = buildRequestPropertiesSnapshot(dataSpec)
         val rangeEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, useBoundedMode)
+        // Capture whether the FIRST attempt was bounded before any redirect
+        // discovery flips useBoundedMode: a redirect to a bounded host must
+        // not suppress the 403 -> bounded retry for an unbounded first try.
+        val firstAttemptWasBounded = rangeEnd != null
         var openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, rangeEnd)
         if (openResult.requiresBounded) {
             useBoundedMode = true
         }
 
         // Adaptive 403 -> bounded Range fallback when an unknown host rejects open-ended GET/Range
-        if (openResult.code == 403 && !useBoundedMode && !PlaybackSourcePolicy.isM3u8Url(initialUrl)) {
+        if (openResult.code == 403 && !firstAttemptWasBounded && !PlaybackSourcePolicy.isM3u8Url(initialUrl)) {
             openResult.closeQuietly()
             Log.d(TAG, "HTTP 403 on unbounded open for host=$initialHost; retrying with 4MB bounded Range")
             useBoundedMode = true
@@ -201,6 +214,40 @@ class BoundedChunkHttpDataSource private constructor(
             }
             val boundedEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, bounded = true)
             openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, boundedEnd)
+            if (openResult.requiresBounded) {
+                useBoundedMode = true
+            }
+        }
+
+        // Sliced requests: a 206 whose Content-Range starts elsewhere, or a
+        // 401/403/404 (expired signed URL), gets one fresh retry from the
+        // original spec URI so redirects/signatures are re-resolved.
+        var retriedFromSpecUri = false
+        while (true) {
+            val sliced = rangeEnd != null || useBoundedMode
+            val mismatch = hasContentRangeStartMismatch(openResult, currentPos)
+            val staleSliceError = sliced && openResult.code in intArrayOf(401, 403, 404)
+            if ((mismatch || staleSliceError) && !retriedFromSpecUri) {
+                retriedFromSpecUri = true
+                openResult.closeQuietly()
+                Log.d(TAG, "Retrying open from spec URI (code=${openResult.code}, rangeMismatch=$mismatch)")
+                val retryEnd = computeSliceEnd(currentPos, dataSpec.length, knownTotalLength, useBoundedMode)
+                openResult = tryOpenSliceWithRedirect(propsSnapshot, dataSpec, initialUrl, currentPos, retryEnd)
+                if (openResult.requiresBounded) {
+                    useBoundedMode = true
+                }
+                continue
+            }
+            if (mismatch) {
+                openResult.closeQuietly()
+                throw HttpDataSourceException(
+                    "Content-Range start mismatch for position $currentPos",
+                    dataSpec,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    HttpDataSourceException.TYPE_OPEN
+                )
+            }
+            break
         }
 
         val response = openResult.response
@@ -368,35 +415,76 @@ class BoundedChunkHttpDataSource private constructor(
         if (res == null) {
             res = tryOpenSliceWithRedirect(propsSnapshot, spec, sliceUrl, currentPos, nextEnd)
         }
-        if (res.requiresBounded) {
+        var slice = res ?: throw HttpDataSourceException(
+            "Slice open returned no response for position $currentPos",
+            spec,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            HttpDataSourceException.TYPE_OPEN
+        )
+        if (slice.requiresBounded) {
             useBoundedMode = true
         }
 
-        val code = res.code
+        // Sliced continuation: validate the 206 start and give stale signed
+        // URLs (401/403/404) one fresh retry from the original spec URI.
+        var retriedFromSpecUri = false
+        while (true) {
+            val mismatch = hasContentRangeStartMismatch(slice, currentPos)
+            val staleSliceError = slice.code in intArrayOf(401, 403, 404)
+            if ((mismatch || staleSliceError) && !retriedFromSpecUri) {
+                retriedFromSpecUri = true
+                slice.closeQuietly()
+                Log.d(TAG, "Retrying slice from spec URI at $currentPos (code=${slice.code}, rangeMismatch=$mismatch)")
+                val specUrl = PlaybackSourcePolicy.sanitizeStreamUrl(spec.uri.toString())
+                slice = tryOpenSliceWithRedirect(propsSnapshot, spec, specUrl, currentPos, nextEnd)
+                    ?: throw HttpDataSourceException(
+                        "Slice retry returned no response for position $currentPos",
+                        spec,
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        HttpDataSourceException.TYPE_OPEN
+                    )
+                if (slice.requiresBounded) {
+                    useBoundedMode = true
+                }
+                continue
+            }
+            if (mismatch) {
+                slice.closeQuietly()
+                throw HttpDataSourceException(
+                    "Content-Range start mismatch for position $currentPos",
+                    spec,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    HttpDataSourceException.TYPE_OPEN
+                )
+            }
+            break
+        }
+
+        val code = slice.code
         if (code == 416) {
-            val totalFrom416 = parseTotalFromUnsatisfiableRange(res.response.header("Content-Range"))
+            val totalFrom416 = parseTotalFromUnsatisfiableRange(slice.response.header("Content-Range"))
             if (totalFrom416 > 0L) {
                 knownTotalLength = totalFrom416
                 totalLengthCache[canonicalUrlKey] = totalFrom416
             }
-            res.closeQuietly()
+            slice.closeQuietly()
             return false
         }
         if (code !in 200..299) {
             val errBody = try {
-                res.response.body?.bytes()?.take(2048)?.toByteArray() ?: ByteArray(0)
+                slice.response.body?.bytes()?.take(2048)?.toByteArray() ?: ByteArray(0)
             } catch (_: Exception) {
                 ByteArray(0)
             }
-            val headersMap = res.response.headers.toMultimap()
-            val msg = res.response.message
-            res.closeQuietly()
+            val headersMap = slice.response.headers.toMultimap()
+            val msg = slice.response.message
+            slice.closeQuietly()
             throw HttpDataSource.InvalidResponseCodeException(code, msg, null, headersMap, spec, errBody)
         }
 
-        val attachedUrl = PlaybackSourcePolicy.sanitizeStreamUrl(res.finalUrl)
+        val attachedUrl = PlaybackSourcePolicy.sanitizeStreamUrl(slice.finalUrl)
         resolvedUri = Uri.parse(attachedUrl)
-        val sliceLen = attachSliceResponse(res.response, code, currentPos, logicalBytesRemaining, spec)
+        val sliceLen = attachSliceResponse(slice.response, code, currentPos, logicalBytesRemaining, spec)
         scheduleNextSlicePrefetch(
             spec = spec,
             sliceUrl = attachedUrl,
@@ -406,6 +494,13 @@ class BoundedChunkHttpDataSource private constructor(
             propsSnapshot = propsSnapshot
         )
         return true
+    }
+
+    /** True when a 206 response's Content-Range starts at a different offset than requested. */
+    private fun hasContentRangeStartMismatch(result: OpenSliceResult, expectedStart: Long): Boolean {
+        if (result.code != 206) return false
+        val cr = parseContentRangeHeader(result.response.header("Content-Range")) ?: return false
+        return cr.start != expectedStart
     }
 
     private fun attachSliceResponse(
@@ -428,6 +523,14 @@ class BoundedChunkHttpDataSource private constructor(
         val contentLength = body.contentLength()
         if (code == 206) {
             val cr = parseContentRangeHeader(response.header("Content-Range"))
+            if (cr != null && cr.start != expectedStart) {
+                throw HttpDataSourceException(
+                    "Content-Range start ${cr.start} != expected $expectedStart",
+                    spec,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    HttpDataSourceException.TYPE_OPEN
+                )
+            }
             if (cr != null && cr.totalLength > 0L) {
                 knownTotalLength = cr.totalLength
                 totalLengthCache[canonicalUrlKey] = cr.totalLength

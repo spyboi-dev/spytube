@@ -1,10 +1,7 @@
 package com.spytube.app.ui.components
 
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -35,6 +31,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,14 +40,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.spytube.app.models.PlaybackResumeStore
 import com.spytube.app.models.FavoritesManager
 import com.spytube.app.models.MediaItem
+import com.spytube.app.models.PlaybackResumeStore
 import com.spytube.app.ui.theme.Black
 import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.focusRing
 import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.tabularNums
 
@@ -70,29 +69,28 @@ fun GlassMediaCard(
         modifier = modifier
             .width(128.dp)
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
+            .focusRing(SpyTubeRadius.md)
+            .semantics(mergeDescendants = true) {
+                contentDescription = cardContentDescription(mediaItem)
+            }
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val added = FavoritesManager.toggleFavorite(context, mediaItem)
-                    val msg = if (added) "Added to My List" else "Removed from My List"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    FavoritesManager.toggleFavorite(context, mediaItem)
                 }
             )
     ) {
-        // True 2:3 Poster Container (#141414 elevated surface + crisp hairline)
+        // True 2:3 poster, flat on the canvas: no resting shadow, border, or edge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .shadow(elevation = 6.dp, shape = SpyTubeRadius.md, spotColor = Black)
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
-                .refractiveEdge(cornerRadius = 12.dp)
         ) {
             if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
                 val imageModel = remember(mediaItem.posterPath) {
@@ -105,7 +103,7 @@ fun GlassMediaCard(
 
                 AsyncImage(
                     model = imageModel,
-                    contentDescription = mediaItem.displayTitle,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onError = { imageLoadFailed = true },
                     modifier = Modifier.fillMaxSize()
@@ -136,19 +134,6 @@ fun GlassMediaCard(
                     )
                 }
             }
-
-            // Gradient overlay at bottom of poster
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Black.copy(alpha = 0.55f))
-                        )
-                    )
-            )
         }
 
         // Title (1-line clamped) + Tabular Rating/Year metadata
@@ -183,29 +168,28 @@ fun Top10NumberedCard(
         modifier = modifier
             .width(136.dp)
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
+            .focusRing(SpyTubeRadius.md)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Number $rank: " + cardContentDescription(mediaItem)
+            }
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val added = FavoritesManager.toggleFavorite(context, mediaItem)
-                    val msg = if (added) "Added to My List" else "Removed from My List"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    FavoritesManager.toggleFavorite(context, mediaItem)
                 }
             )
     ) {
-        // True 2:3 Poster with unified 12.dp clip & refractiveEdge
+        // True 2:3 poster, flat on the canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .shadow(elevation = 6.dp, shape = SpyTubeRadius.md, spotColor = Black)
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
-                .refractiveEdge(cornerRadius = 12.dp)
         ) {
             if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
                 val imageModel = remember(mediaItem.posterPath) {
@@ -218,7 +202,7 @@ fun Top10NumberedCard(
 
                 AsyncImage(
                     model = imageModel,
-                    contentDescription = mediaItem.displayTitle,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onError = { imageLoadFailed = true },
                     modifier = Modifier.fillMaxSize()
@@ -255,7 +239,7 @@ fun Top10NumberedCard(
                 ),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 10.dp, top = SpyTubeSpacing.sm)
+                    .padding(start = SpyTubeSpacing.md, top = SpyTubeSpacing.sm)
             )
 
             // Grapheme-safe 2-line clamped title (no UTF-16 .take(18) slicing!)
@@ -263,7 +247,7 @@ fun Top10NumberedCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(horizontal = SpyTubeSpacing.md, vertical = SpyTubeSpacing.md)
             ) {
                 Text(
                     text = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
@@ -302,42 +286,49 @@ fun ContinueWatchingCard(
     val interactionSource = remember { MutableInteractionSource() }
     val playInteractionSource = remember { MutableInteractionSource() }
 
-    val itemTitle = mediaItem.displayTitle ?: ""
-    val resumeSeconds = remember(itemTitle) { PlaybackResumeStore.getPosition(context, itemTitle) }
-    val estimatedDuration = if (mediaItem.isTv) 2520f else 5400f
-    val progressFraction = if (resumeSeconds > 5f) {
-        (resumeSeconds / estimatedDuration).coerceIn(0.05f, 0.98f)
-    } else {
-        0.08f
+    // Real progress only: fraction from stored position + duration. TV history
+    // items carry no season/episode, so their fraction would be wrong — hidden.
+    val resumeFraction = remember(mediaItem.id, mediaItem.isTv) {
+        if (mediaItem.isTv) {
+            null
+        } else {
+            val position = PlaybackResumeStore.getPosition(
+                context, "movie", mediaItem.id.toString(), null, null
+            )
+            val duration = PlaybackResumeStore.getDuration(
+                context, "movie", mediaItem.id.toString(), null, null
+            )
+            if (position > 5f && duration > 0f) {
+                (position / duration).coerceIn(0f, 1f)
+            } else {
+                null
+            }
+        }
     }
 
     Column(
         modifier = modifier
             .width(208.dp)
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
+            .focusRing(SpyTubeRadius.md)
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val added = FavoritesManager.toggleFavorite(context, mediaItem)
-                    val msg = if (added) "Added to My List" else "Removed from My List"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    FavoritesManager.toggleFavorite(context, mediaItem)
                 }
             )
     ) {
-        // True 16:9 Landscape Container
+        // True 16:9 landscape container, flat on the canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .shadow(elevation = 8.dp, shape = SpyTubeRadius.md, spotColor = Black)
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.md)
-                .refractiveEdge(cornerRadius = 12.dp, strokeWidth = 0.5.dp)
         ) {
             val imgPath = mediaItem.backdropPath ?: mediaItem.posterPath
             if (!imgPath.isNullOrEmpty()) {
@@ -351,7 +342,7 @@ fun ContinueWatchingCard(
 
                 AsyncImage(
                     model = imageModel,
-                    contentDescription = mediaItem.displayTitle,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -410,23 +401,24 @@ fun ContinueWatchingCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 10.dp, vertical = SpyTubeSpacing.sm)
+                    .padding(horizontal = SpyTubeSpacing.md, vertical = SpyTubeSpacing.sm)
             )
 
-            // Real clamped progress bar at very bottom
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(White.copy(alpha = 0.18f))
-            ) {
+            if (resumeFraction != null) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progressFraction)
-                        .fillMaxHeight()
-                        .background(colors.accentRed)
-                )
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(White.copy(alpha = 0.25f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(resumeFraction)
+                            .background(colors.accentRed)
+                    )
+                }
             }
         }
     }
@@ -447,9 +439,9 @@ private fun CardMetaRow(mediaItem: MediaItem) {
                 imageVector = Icons.Rounded.Star,
                 contentDescription = null,
                 tint = colors.accentGold,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(14.dp)
             )
-            Spacer(modifier = Modifier.width(3.dp))
+            Spacer(modifier = Modifier.width(SpyTubeSpacing.xs))
             Text(
                 text = mediaItem.rating,
                 color = colors.textPrimary,
@@ -459,7 +451,7 @@ private fun CardMetaRow(mediaItem: MediaItem) {
         } else {
             Text(
                 text = "New",
-                color = colors.accentRed,
+                color = colors.accentRedText,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -474,4 +466,13 @@ private fun CardMetaRow(mediaItem: MediaItem) {
             )
         }
     }
+}
+
+/** One TalkBack stop per card: "Title, rated 8.5, 2024". */
+private fun cardContentDescription(mediaItem: MediaItem): String {
+    val title = mediaItem.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
+    val parts = mutableListOf(title)
+    if (mediaItem.voteAverage > 0.0) parts.add("rated ${mediaItem.rating}")
+    mediaItem.year?.takeIf { it != "N/A" && it.isNotBlank() }?.let { parts.add(it) }
+    return parts.joinToString(", ")
 }

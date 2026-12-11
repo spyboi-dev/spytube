@@ -1,9 +1,10 @@
 package com.spytube.app.models
 
+import com.spytube.app.api.DohTunnel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -59,7 +60,9 @@ object IptvRepository {
         val timestamp: Long
     )
 
-    private val client = OkHttpClient.Builder()
+    // Same DoH-aware client as the rest of the app (ISP DNS bypass),
+    // with playlist-sized timeouts.
+    private val client = DohTunnel.client.newBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -107,7 +110,10 @@ object IptvRepository {
                 cache[categoryId] = CacheEntry(channels, System.currentTimeMillis())
                 Result.success(channels)
             } catch (e: Exception) {
-                Result.failure(e)
+                // A failed refresh keeps the last good list instead of
+                // blanking the screen; only a cold load reports failure.
+                val stale = cache[categoryId]
+                if (stale != null) Result.success(stale.channels) else Result.failure(e)
             }
         }
 
@@ -135,55 +141,95 @@ object IptvRepository {
             }
             Result.success(results)
         } catch (e: Exception) {
-            Result.failure(e)
+            val stale = cache["all"]
+            if (stale != null) {
+                Result.success(stale.channels.filter { ch ->
+                    ch.name.lowercase().contains(q) ||
+                    ch.country.lowercase().contains(q) ||
+                    ch.categories.any { it.lowercase().contains(q) }
+                })
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
     fun getCategories(): List<IptvCategory> = CATEGORIES
 
     
+    /**
+     * State machine over playlist lines. One EXTINF is pending at a
+     * time; #EXTVLCOPT / #EXTHTTP lines attach their referrer and
+     * user-agent to it; the next URL line completes it. An EXTINF
+     * that meets another EXTINF (or a non-URL line) before any URL is
+     * an orphan and is dropped — it must never steal the next
+     * entry's stream URL.
+     */
     private fun parseM3U(content: String): List<IptvChannel> {
         val channels = mutableListOf<IptvChannel>()
-        val lines = content.lines()
-        var i = 0
 
-        while (i < lines.size) {
-            val line = lines[i].trim()
-            if (line.startsWith("#EXTINF:")) {
-                // Parse EXTINF line
-                val attrs = parseExtInf(line)
-                val name = attrs["name"] ?: "Unknown Channel"
-                val id = attrs["tvg-id"] ?: name.replace(" ", "")
-                val country = attrs["tvg-country"] ?: ""
-                val logo = attrs["tvg-logo"]
-                val group = attrs["group-title"] ?: ""
-                val categories = if (group.isNotEmpty()) group.split(";").map { it.trim() } else emptyList()
+        var pendingAttrs: Map<String, String>? = null
+        var pendingReferrer: String? = null
+        var pendingUserAgent: String? = null
 
-                // Next non-empty, non-comment line is the stream URL
-                i++
-                while (i < lines.size && (lines[i].isBlank() || lines[i].trim().startsWith("#"))) {
-                    i++
+        fun dropPending() {
+            pendingAttrs = null
+            pendingReferrer = null
+            pendingUserAgent = null
+        }
+
+        for (rawLine in content.lines()) {
+            val line = rawLine.trim()
+            when {
+                line.isEmpty() -> Unit
+                line.startsWith("#EXTINF:") -> {
+                    dropPending() // previous entry never got a URL
+                    pendingAttrs = parseExtInf(line)
                 }
-                if (i < lines.size) {
-                    val streamUrl = lines[i].trim()
-                    if (streamUrl.startsWith("http")) {
+                line.startsWith("#EXTVLCOPT:") -> {
+                    val opt = line.removePrefix("#EXTVLCOPT:").trim()
+                    when {
+                        opt.startsWith("http-referrer=", ignoreCase = true) ->
+                            pendingReferrer = opt.substringAfter('=').trim().ifEmpty { null }
+                        opt.startsWith("http-referer=", ignoreCase = true) ->
+                            pendingReferrer = opt.substringAfter('=').trim().ifEmpty { null }
+                        opt.startsWith("http-user-agent=", ignoreCase = true) ->
+                            pendingUserAgent = opt.substringAfter('=').trim().ifEmpty { null }
+                    }
+                }
+                line.startsWith("#EXTHTTP:") -> {
+                    try {
+                        val json = JSONObject(line.removePrefix("#EXTHTTP:").trim())
+                        json.optString("Referer").ifEmpty { json.optString("Referrer") }
+                            .takeIf { it.isNotEmpty() }?.let { pendingReferrer = it }
+                        json.optString("User-Agent").takeIf { it.isNotEmpty() }
+                            ?.let { pendingUserAgent = it }
+                    } catch (_: Exception) { /* malformed header block: ignore */ }
+                }
+                line.startsWith("#") -> Unit // other tags/comments keep the pending entry
+                line.startsWith("http") -> {
+                    val attrs = pendingAttrs
+                    if (attrs != null) {
+                        val name = attrs["name"] ?: "Unknown Channel"
+                        val group = attrs["group-title"] ?: ""
                         channels.add(
                             IptvChannel(
-                                id = id,
+                                id = attrs["tvg-id"] ?: name.replace(" ", ""),
                                 name = name,
-                                country = country,
-                                categories = categories,
-                                streamUrl = streamUrl,
+                                country = attrs["tvg-country"] ?: "",
+                                categories = if (group.isNotEmpty()) group.split(";").map { it.trim() } else emptyList(),
+                                streamUrl = line,
                                 quality = null,
-                                referrer = null,
-                                userAgent = null,
-                                logoUrl = logo
+                                referrer = pendingReferrer,
+                                userAgent = pendingUserAgent,
+                                logoUrl = attrs["tvg-logo"]
                             )
                         )
                     }
+                    dropPending()
                 }
+                else -> dropPending() // junk where a URL belonged: orphan entry
             }
-            i++
         }
 
         return channels

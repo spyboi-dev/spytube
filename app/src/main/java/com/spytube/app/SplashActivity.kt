@@ -1,39 +1,71 @@
 package com.spytube.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.app.ActivityOptions
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.View
-import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.ImageView
+import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.spytube.app.models.ContentPreloader
-
+import com.spytube.app.ui.theme.SystemUiHelper
 
 class SplashActivity : AppCompatActivity() {
 
-    private var player: ExoPlayer? = null
-    private var videoFinished = false
+    private val handler = Handler(Looper.getMainLooper())
     private var dataReady = false
+    private var minTimeElapsed = false
     private var launched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
-            androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
-        )
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
         super.onCreate(savedInstanceState)
 
-        // Fullscreen + hide status bar across notches/cutouts from launch
-        com.spytube.app.ui.theme.SystemUiHelper.hideStatusBar(window)
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            .hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+        SystemUiHelper.hideStatusBar(window)
+        WindowCompat.getInsetsController(window, window.decorView)
+            .hide(WindowInsetsCompat.Type.navigationBars())
 
         setContentView(R.layout.activity_splash)
 
-        // Start preloading
+        val logo = findViewById<ImageView>(R.id.splash_logo)
+        val progress = findViewById<ProgressBar>(R.id.splash_progress)
+        val reducedMotion = Settings.Global.getFloat(
+            contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+
+        if (reducedMotion) {
+            logo.alpha = 1f
+        } else {
+            logo.scaleX = 0.92f
+            logo.scaleY = 0.92f
+            logo.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(550)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!launched && !isFinishing && !isDestroyed) {
+                            progress.visibility = View.VISIBLE
+                            progress.alpha = 0f
+                            progress.animate().alpha(1f).setDuration(200).start()
+                        }
+                    }
+                })
+                .start()
+        }
+
         ContentPreloader.preload(this) {
             runOnUiThread {
                 dataReady = true
@@ -41,105 +73,46 @@ class SplashActivity : AppCompatActivity() {
             }
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            setupVideoView()
-        } else {
-            setupExoPlayer()
-        }
-    }
-    private fun setupVideoView() {
-        val videoView = findViewById<android.widget.VideoView>(R.id.splash_video_view)
-        videoView.visibility = View.VISIBLE
-        findViewById<View>(R.id.splash_player_view).visibility = View.GONE
-
-        val videoUri = Uri.parse("android.resource://$packageName/${R.raw.splash_video}")
-        videoView.setVideoURI(videoUri)
-
-        videoView.setOnCompletionListener {
-            videoFinished = true
+        val minDisplayMs = if (reducedMotion) 300L else 900L
+        handler.postDelayed({
+            minTimeElapsed = true
             tryLaunch()
-        }
+        }, minDisplayMs)
 
-        videoView.setOnErrorListener { _, _, _ ->
-            videoFinished = true
+        // Hard cap: never hold the user on the splash for slow networks.
+        handler.postDelayed({
+            dataReady = true
+            minTimeElapsed = true
             tryLaunch()
-            true
-        }
-
-        videoView.start()
-
-        // Safety timeout (2.5s)
-        videoView.postDelayed({
-            if (!isFinishing) {
-                videoFinished = true
-                dataReady = true
-                tryLaunch()
-            }
-        }, 2500)
-    }
-
-    private fun setupExoPlayer() {
-        val playerView = findViewById<PlayerView>(R.id.splash_player_view)
-        playerView.visibility = View.VISIBLE
-        findViewById<View>(R.id.splash_video_view).visibility = View.GONE
-
-        player = ExoPlayer.Builder(this).build()
-        playerView.player = player
-
-        val videoUri = Uri.parse("android.resource://$packageName/${R.raw.splash_video}")
-        val mediaItem = MediaItem.fromUri(videoUri)
-
-        player?.apply {
-            setMediaItem(mediaItem)
-            prepare()
-            playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        videoFinished = true
-                        tryLaunch()
-                    }
-                }
-
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    videoFinished = true
-                    tryLaunch()
-                }
-            })
-        }
-
-        // Safety timeout (2.5s)
-        playerView.postDelayed({
-            if (!isFinishing) {
-                videoFinished = true
-                dataReady = true // Force ready on timeout
-                tryLaunch()
-            }
-        }, 2500)
+        }, 1600L)
     }
 
     private fun tryLaunch() {
-        if (launched) return
-        if (!videoFinished && !dataReady) return // Wait for at least one signal? No, both
-        // Logic: Wait for video OR timeout. And wait for Preload OR timeout.
-
-        // Actually, we want to wait for BOTH video and data, unless timeout forced them.
-        if (!videoFinished || !dataReady) return
-
+        if (launched || isFinishing || isDestroyed) return
+        if (!dataReady || !minTimeElapsed) return
         launched = true
 
-        player?.release()
-        player = null
-
-        startActivity(Intent(this, MainActivity::class.java))
+        val intent = Intent(this, MainActivity::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val options = ActivityOptions.makeCustomAnimation(
+                this, android.R.anim.fade_in, android.R.anim.fade_out
+            )
+            startActivity(intent, options.toBundle())
+            overrideActivityTransition(
+                OVERRIDE_TRANSITION_CLOSE,
+                android.R.anim.fade_in,
+                android.R.anim.fade_out
+            )
+        } else {
+            startActivity(intent)
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        }
         finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
-    override fun onStop() {
-        super.onStop()
-        player?.release()
-        player = null
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 }

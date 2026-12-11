@@ -26,7 +26,16 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -287,6 +296,10 @@ class PlayerActivity : ComponentActivity() {
 
     private var isPipMode by mutableStateOf(false)
 
+    /** Mirrors ExoPlayer's isPlaying; PiP-on-leave only makes sense while playing. */
+    @Volatile
+    private var playerPlaying = false
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isPipMode = isInPictureInPictureMode
@@ -294,6 +307,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (!playerPlaying) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val params = PictureInPictureParams.Builder()
@@ -391,6 +405,7 @@ class PlayerActivity : ComponentActivity() {
                         initialSheet = initSheet,
                         initialSub = initialSub,
                         passedEpisodes = passedEpisodes,
+                        onPlayingChanged = { playing -> playerPlaying = playing },
                         onBack = handleBack
                     )
                 }
@@ -535,6 +550,7 @@ fun NetflixPlayerScreen(
     initialSheet: SheetType = SheetType.None,
     initialSub: String = "Off",
     passedEpisodes: List<SeasonDetailResponse.Episode>? = null,
+    onPlayingChanged: ((Boolean) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -566,11 +582,14 @@ fun NetflixPlayerScreen(
     val loadControl = remember {
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000,
-                60_000,
+                15_000,
+                50_000,
                 1_500,
                 4_000
             )
+            // Cap buffered bytes so high-bitrate 4K cannot grow the heap
+            // without bound on low-RAM devices.
+            .setTargetBufferBytes(64 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -670,6 +689,57 @@ fun NetflixPlayerScreen(
 
     var currentSeason by remember { mutableIntStateOf(season) }
     var currentEpisode by remember { mutableIntStateOf(episode) }
+
+    // Resume bookkeeping, keyed by media identity (never title).
+    var readySinceMs by remember { mutableLongStateOf(0L) }
+    var lastResumeSaveMs by remember { mutableLongStateOf(0L) }
+    // Set by the cached playNextEpisode() path so the episode-change effect
+    // does not re-extract what the preload already handled.
+    var effectSuppressedForEpisode by remember { mutableStateOf<String?>(null) }
+
+    fun resumeMediaType(): String = if (isTv) "tv" else "movie"
+
+    fun saveResumeNow() {
+        val id = tmdbId ?: return
+        val pos = player.currentPosition
+        val dur = player.duration
+        if (pos <= 5000L || dur <= 0L) return
+        if (pos >= dur * 0.95) {
+            PlaybackResumeStore.clear(context, resumeMediaType(), id, currentSeason, currentEpisode)
+            return
+        }
+        PlaybackResumeStore.savePosition(
+            context, resumeMediaType(), id, currentSeason, currentEpisode,
+            pos / 1000.0, dur / 1000.0
+        )
+        lastResumeSaveMs = System.currentTimeMillis()
+    }
+
+    fun clearResume() {
+        val id = tmdbId ?: return
+        PlaybackResumeStore.clear(context, resumeMediaType(), id, currentSeason, currentEpisode)
+    }
+
+    // Save resume on dispose, before the player is released.
+    DisposableEffect(Unit) {
+        onDispose { saveResumeNow() }
+    }
+
+    // Pause when the app leaves the foreground, unless PiP is carrying playback.
+    DisposableEffect(context) {
+        val activity = context.findActivity()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    activity?.isInPictureInPictureMode == true
+                if (!inPip && player.isPlaying) {
+                    player.pause()
+                }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
 
     val episodesList = remember {
         mutableStateListOf<SeasonDetailResponse.Episode>().apply {
@@ -873,6 +943,10 @@ fun NetflixPlayerScreen(
     ) {
         val cleanUrl = PlaybackSourcePolicy.sanitizeStreamUrl(sourceUrl)
         android.util.Log.d("PlayerActivity", "loadAndPlayStream: url=$cleanUrl, isHls=$isHls, subsCount=${subs.size}")
+        // Never carry the previous stream's cues into the new one.
+        activeSubtitleCues = emptyList()
+        embeddedCues = emptyList()
+        readySinceMs = 0L
         isPlaybackReady = false
 
         val reqHeaders = headers.toMutableMap()
@@ -935,7 +1009,12 @@ fun NetflixPlayerScreen(
         }
 
         val startPos = resumePosMs ?: run {
-            val savedSec = PlaybackResumeStore.getPosition(context, title)
+            val id = tmdbId
+            val savedSec = if (id != null) {
+                PlaybackResumeStore.getPosition(context, resumeMediaType(), id, currentSeason, currentEpisode)
+            } else {
+                0f
+            }
             if (savedSec > 5f) (savedSec * 1000L).toLong() else 0L
         }
         if (startPos > 0L) {
@@ -1331,6 +1410,9 @@ fun NetflixPlayerScreen(
             streamRequestGeneration++
             activeExtractionJob?.cancel()
             activeExtractionJob = null
+            // The preload path handles this episode change itself; stop the
+            // episode-change effect from re-extracting over it.
+            effectSuppressedForEpisode = "$currentSeason:$nextEp"
             currentEpisode = nextEp
             triedDirectUrls.clear()
             directRetryLoopCount = 0
@@ -1461,7 +1543,8 @@ fun NetflixPlayerScreen(
             if (requestGen != streamRequestGeneration) return@launch
 
             if (res != null) {
-                retryCount = 0
+                // Retry counters reset only after 30s of sustained READY
+                // (see ticker), not merely because extraction returned.
                 val allSources = PlaybackSourcePolicy.mergeAndDeduplicateSources(res.allSources + pendingSources)
                 val allSubs = (res.subtitles + pendingSubs).distinctBy { it.url }
                 val finalRes = res.copy(allSources = allSources, subtitles = allSubs)
@@ -1515,6 +1598,11 @@ fun NetflixPlayerScreen(
     }
 
     LaunchedEffect(tmdbId, currentSeason, currentEpisode) {
+        val episodeKey = "$currentSeason:$currentEpisode"
+        if (effectSuppressedForEpisode == episodeKey) {
+            effectSuppressedForEpisode = null
+            return@LaunchedEffect
+        }
         triedDirectUrls.clear()
         directRetryLoopCount = 0
         startExtraction()
@@ -1543,6 +1631,10 @@ fun NetflixPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                onPlayingChanged?.invoke(playing)
+                if (!playing) {
+                    saveResumeNow()
+                }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -1596,7 +1688,8 @@ fun NetflixPlayerScreen(
                 if (explicitSelected) {
                     if (!isFatalCodecError && directRetryLoopCount < 3) {
                         directRetryLoopCount++
-                        triedDirectUrls.clear()
+                        // Keep triedDirectUrls: re-extraction is the same
+                        // failure episode, mirrors already tried stay tried.
                         val errGen = streamRequestGeneration
                         val targetQuality = selectedQuality
                         val resumePos = player.currentPosition.coerceAtLeast(0L)
@@ -1649,10 +1742,31 @@ fun NetflixPlayerScreen(
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     isPlaybackReady = true
-                    retryCount = 0
-                    directRetryLoopCount = 0
+                    // Retry counters reset only after 30s of continuous
+                    // READY (ticker checks readySinceMs); a stream that
+                    // flaps READY->error must not earn a fresh budget.
+                    if (readySinceMs == 0L) {
+                        readySinceMs = System.currentTimeMillis()
+                    }
                     duration = player.duration.coerceAtLeast(0L)
                     updateTracksAndSources(tracks = player.currentTracks)
+                } else {
+                    readySinceMs = 0L
+                }
+                if (state == Player.STATE_ENDED) {
+                    clearResume()
+                    val hasNextEpisode = isTv &&
+                        (episodesList.isEmpty() || episodesList.any { it.episodeNumber == currentEpisode + 1 })
+                    if (hasNextEpisode) {
+                        playNextEpisode()
+                    } else {
+                        // Replay state: back to 0, paused, controls up so the
+                        // center play affordance reads as "play again".
+                        player.seekTo(0L)
+                        player.pause()
+                        position = 0L
+                        controlsVisible = true
+                    }
                 }
             }
         }
@@ -1660,24 +1774,40 @@ fun NetflixPlayerScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    // Progress ticker
+    // Progress ticker: 500ms polls (scrubber animates between them);
+    // resume writes throttled to every 5s, plus on pause and on dispose.
     LaunchedEffect(player) {
         while (true) {
             position = player.currentPosition.coerceAtLeast(0L)
             buffered = player.bufferedPosition.coerceAtLeast(0L)
             duration = player.duration.coerceAtLeast(0L)
-            if (position > 5000L && duration > 0L) {
-                PlaybackResumeStore.savePosition(context, title, position / 1000.0)
+            val now = System.currentTimeMillis()
+            if (readySinceMs > 0L && now - readySinceMs >= 30_000L) {
+                if (retryCount != 0 || directRetryLoopCount != 0 || triedDirectUrls.isNotEmpty()) {
+                    retryCount = 0
+                    directRetryLoopCount = 0
+                    triedDirectUrls.clear()
+                }
             }
-            delay(150)
+            if (duration > 0L && position >= duration * 0.95) {
+                clearResume()
+            } else if (now - lastResumeSaveMs >= 5_000L) {
+                saveResumeNow()
+            }
+            delay(500)
         }
     }
 
-    // Auto-hide controls
+    // Auto-hide controls. Never hide while touch exploration (TalkBack) is
+    // active: the user may be navigating the controls by accessibility focus.
     LaunchedEffect(controlsVisible, isPlaying, sheet, isScreenLocked) {
         if (controlsVisible && isPlaying && sheet == SheetType.None && !isScreenLocked) {
             delay(3500)
-            controlsVisible = false
+            val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
+                as? android.view.accessibility.AccessibilityManager
+            if (a11y?.isTouchExplorationEnabled != true) {
+                controlsVisible = false
+            }
         }
     }
 
@@ -1788,22 +1918,9 @@ fun NetflixPlayerScreen(
                     val view = LayoutInflater.from(ctx).inflate(R.layout.compose_player_view, null) as PlayerView
                     view.player = player
                     view.resizeMode = resizeMode
-                    view.subtitleView?.apply {
-                        setUserDefaultStyle()
-                        setUserDefaultTextSize()
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.argb(175, 0, 0, 0),
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                android.graphics.Color.BLACK,
-                                android.graphics.Typeface.DEFAULT_BOLD
-                            )
-                        )
-                        setFractionalTextSize(0.052f)
-                        setBottomPaddingFraction(0.08f)
-                    }
+                    // The Compose caption overlay renders subtitles; the
+                    // PlayerView's own subtitle surface would double-draw.
+                    view.subtitleView?.visibility = View.GONE
                     view
                 },
                 update = { pv ->
@@ -1816,20 +1933,34 @@ fun NetflixPlayerScreen(
 
         // Subtitle Overlay (Netflix style caption pill)
         val activeCueText = remember(position, activeSubtitleCues, embeddedCues, selectedSub) {
-            val text = if (selectedSub == "Off") {
+            if (selectedSub == "Off") {
                 ""
             } else if (embeddedCues.isNotEmpty()) {
                 embeddedCues.joinToString("\n")
             } else if (activeSubtitleCues.isNotEmpty()) {
-                val pos = position
-                activeSubtitleCues.firstOrNull { pos in it.startMs..it.endMs }?.text ?: ""
+                // Cues are start-time ordered: binary search the last cue
+                // that has started, then check it has not ended.
+                val cues = activeSubtitleCues
+                var lo = 0
+                var hi = cues.lastIndex
+                var candidate = -1
+                while (lo <= hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (cues[mid].startMs <= position) {
+                        candidate = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                if (candidate >= 0 && position <= cues[candidate].endMs) {
+                    cues[candidate].text
+                } else {
+                    ""
+                }
             } else {
                 ""
             }
-            if (selectedSub != "Off" && position % 2000L < 200L) {
-                android.util.Log.d("PlayerActivity", "Subtitle tick: pos=$position ms, cues=${activeSubtitleCues.size}, matched='$text'")
-            }
-            text
         }
 
         if (!isPip && activeCueText.isNotBlank() && selectedSub != "Off") {
@@ -1877,47 +2008,6 @@ fun NetflixPlayerScreen(
                 color = Color(0xFFE50914),
                 strokeWidth = 3.5.dp
             )
-        }
-
-        // Netflix Content Rating Advisory Badge (shown for 5 seconds at playback start, matching Image 1)
-        var showRatingBadge by remember { mutableStateOf(true) }
-        LaunchedEffect(Unit) {
-            delay(5000)
-            showRatingBadge = false
-        }
-
-        AnimatedVisibility(
-            visible = !isPip && showRatingBadge && !isScreenLocked,
-            enter = fadeIn(tween(400)),
-            exit = fadeOut(tween(600)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(start = 28.dp, top = if (controlsVisible) 68.dp else 22.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(34.dp)
-                        .background(Color(0xFFE50914))
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "RATED U/A 16+",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    )
-                    Text(
-                        text = "mature themes, coarse language",
-                        color = Color.White.copy(0.85f),
-                        fontSize = 11.sp
-                    )
-                }
-            }
         }
 
         // Floating Netflix Seek Indicator when controls are hidden (matching Image 1)
@@ -2144,7 +2234,7 @@ fun NetflixPlayerScreen(
                         // ✕ Close Button
                         IconButton(
                             onClick = onBack,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.Default.Close,
@@ -2176,25 +2266,11 @@ fun NetflixPlayerScreen(
                             modifier = Modifier.weight(1f)
                         )
 
-                        // Top Right: Cast, PiP, Lock
+                        // Top Right: PiP, Lock
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = {
-                                    Toast.makeText(context, "Searching for Cast devices...", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Cast,
-                                    contentDescription = "Cast",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-
                             IconButton(
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2210,7 +2286,7 @@ fun NetflixPlayerScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.PictureInPictureAlt,
@@ -2226,7 +2302,7 @@ fun NetflixPlayerScreen(
                                     controlsVisible = false
                                     sheet = SheetType.None
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Lock,
@@ -2239,7 +2315,8 @@ fun NetflixPlayerScreen(
                     }
                 }
 
-                // Left Vertical Brightness Slider
+                // Left Vertical Brightness Indicator: a level fill only (no
+                // thumb, nothing to drag here — the side zone drags).
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -2255,7 +2332,7 @@ fun NetflixPlayerScreen(
                     Spacer(Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
+                            .width(3.dp)
                             .height(125.dp)
                             .background(Color.White.copy(0.30f), RoundedCornerShape(2.dp)),
                         contentAlignment = Alignment.BottomCenter
@@ -2425,17 +2502,38 @@ fun NetflixPlayerScreen(
                     var isScrubbing by remember { mutableStateOf(false) }
                     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-                    val progressFraction = if (isScrubbing) scrubFraction else (if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f)
+                    val rawFraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+                    // Animate between 500ms polls so the thumb glides instead
+                    // of stepping; while scrubbing the thumb follows the finger.
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = rawFraction,
+                        animationSpec = tween(durationMillis = 500, easing = LinearEasing),
+                        label = "scrubberProgress"
+                    )
+                    val progressFraction = if (isScrubbing) scrubFraction else animatedFraction
+                    val bufferedFraction = if (duration > 0) (buffered.toFloat() / duration).coerceIn(0f, 1f) else 0f
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Sleek Netflix Scrubber Canvas
-                        Box(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(26.dp)
+                                .height(40.dp)
+                                .semantics {
+                                    contentDescription = "Seek"
+                                    progressBarRangeInfo = ProgressBarRangeInfo(progressFraction, 0f..1f)
+                                    setProgress { target ->
+                                        if (duration > 0) {
+                                            player.seekTo((target.coerceIn(0f, 1f) * duration).toLong())
+                                            controlsVisible = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                }
                                 .pointerInput(duration) {
                                     detectTapGestures(
                                         onTap = { offset ->
@@ -2472,12 +2570,11 @@ fun NetflixPlayerScreen(
                                 },
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
                                 val y = size.height / 2
-                                val barHeight = 2.5.dp.toPx()
-                                val thumbRadius = 6.5.dp.toPx()
+                                val barHeight = 3.dp.toPx()
+                                val thumbRadius = if (isScrubbing) 8.dp.toPx() else 6.5.dp.toPx()
 
-                                // Unplayed grey line
                                 drawLine(
                                     color = Color.White.copy(0.35f),
                                     start = androidx.compose.ui.geometry.Offset(0f, y),
@@ -2485,6 +2582,18 @@ fun NetflixPlayerScreen(
                                     strokeWidth = barHeight,
                                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                                 )
+
+                                // Buffered segment (white, under the played red)
+                                val bufferedX = (size.width * bufferedFraction).coerceIn(0f, size.width)
+                                if (bufferedX > 0f) {
+                                    drawLine(
+                                        color = Color.White.copy(0.35f),
+                                        start = androidx.compose.ui.geometry.Offset(0f, y),
+                                        end = androidx.compose.ui.geometry.Offset(bufferedX, y),
+                                        strokeWidth = barHeight,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                    )
+                                }
 
                                 // Played red line
                                 val progressX = (size.width * progressFraction).coerceIn(0f, size.width)
@@ -2498,12 +2607,35 @@ fun NetflixPlayerScreen(
                                     )
                                 }
 
-                                // Red circular knob thumb
                                 drawCircle(
                                     color = Color(0xFFE50914),
                                     radius = thumbRadius,
                                     center = androidx.compose.ui.geometry.Offset(progressX, y)
                                 )
+                            }
+
+                            if (isScrubbing && duration > 0) {
+                                val bubbleWidth = 76.dp
+                                val thumbX = maxWidth * progressFraction
+                                val bubbleX = (thumbX - bubbleWidth / 2)
+                                    .coerceIn(0.dp, (maxWidth - bubbleWidth).coerceAtLeast(0.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .offset(x = bubbleX, y = (-30).dp)
+                                        .width(bubbleWidth)
+                                        .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = formatTime((scrubFraction * duration).toLong()),
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
                             }
                         }
 
@@ -2515,7 +2647,8 @@ fun NetflixPlayerScreen(
                             text = formatTime(remainingMs),
                             color = Color.White,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
 
@@ -2869,6 +3002,7 @@ private fun BottomAction(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },

@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,6 +27,7 @@ import com.spytube.app.SeeAllActivity
 import com.spytube.app.api.ApiClient
 import com.spytube.app.models.ContentPreloader
 import com.spytube.app.models.ContentRow
+import com.spytube.app.models.FavoritesManager
 import com.spytube.app.models.GlobalNavState
 import com.spytube.app.models.MediaItem
 import com.spytube.app.models.TmdbResponse
@@ -36,7 +39,9 @@ import com.spytube.app.ui.components.ShimmerRow
 import com.spytube.app.ui.components.Top10NumberedCard
 import com.spytube.app.ui.components.safeLayerBackdrop
 import com.spytube.app.ui.theme.LocalSpyTubeColors
+import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.theme.focusRing
 import com.spytube.app.ui.theme.pressableScale
 import retrofit2.Call
 import retrofit2.Callback
@@ -53,6 +58,12 @@ fun MainScreen(
     var contentRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
     var heroItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var watchHistory by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var favorites by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    // Fetch accounting so a dead network shows an error, not endless shimmer
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var totalFetches by remember { mutableIntStateOf(0) }
+    var settledFetches by remember { mutableIntStateOf(0) }
+    var failedFetches by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
 
@@ -70,13 +81,17 @@ fun MainScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 watchHistory = WatchHistoryManager.getHistory(context)
+                favorites = FavoritesManager.getList(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        settledFetches = 0
+        failedFetches = 0
+        favorites = FavoritesManager.getList(context)
         val tmdbService = ApiClient.getTmdbService()
         val apiKey = ApiClient.getApiKey(context)
 
@@ -109,9 +124,12 @@ fun MainScreen(
             contentRows = rows
 
             // Fetch additional categories dynamically
+            totalFetches = 10
             fun fetchExtra(call: Call<TmdbResponse>, title: String) {
                 call.enqueue(object : Callback<TmdbResponse> {
                     override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
+                        settledFetches++
+                        if (!response.isSuccessful) failedFetches++
                         if (response.isSuccessful) {
                             response.body()?.results?.let { allItems ->
                                 val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
@@ -121,7 +139,10 @@ fun MainScreen(
                             }
                         }
                     }
-                    override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {}
+                    override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {
+                        settledFetches++
+                        failedFetches++
+                    }
                 })
             }
 
@@ -137,9 +158,12 @@ fun MainScreen(
             fetchExtra(tmdbService.discoverMovies(apiKey, "99", "popularity.desc"), "Documentaries")
         } else {
             // Fallback: fresh fetch if preloader didn't run
+            totalFetches = 16
             fun fetch(call: Call<TmdbResponse>, title: String, isHeroCandidate: Boolean = false) {
                 call.enqueue(object : Callback<TmdbResponse> {
                     override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
+                        settledFetches++
+                        if (!response.isSuccessful) failedFetches++
                         if (response.isSuccessful) {
                             response.body()?.results?.let { allItems ->
                                 val items = allItems.filter { !it.posterPath.isNullOrEmpty() }
@@ -152,7 +176,10 @@ fun MainScreen(
                             }
                         }
                     }
-                    override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {}
+                    override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {
+                        settledFetches++
+                        failedFetches++
+                    }
                 })
             }
 
@@ -190,7 +217,10 @@ fun MainScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 156.dp)
+                contentPadding = PaddingValues(
+                    bottom = SpyTubeSpacing.NavClearance +
+                        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                )
             ) {
                 // Hero Banner
                 item(key = "hero") {
@@ -202,7 +232,14 @@ fun MainScreen(
                             watchHistory = WatchHistoryManager.getHistory(context)
                             onPlayClick(item)
                         },
-                        onInfoClick = { item -> onMediaClick(item) }
+                        onInfoClick = { item -> onMediaClick(item) },
+                        scrollOffset = {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                listState.firstVisibleItemScrollOffset
+                            } else {
+                                Int.MAX_VALUE
+                            }
+                        }
                     )
                 }
 
@@ -225,7 +262,7 @@ fun MainScreen(
                             ) {
                                 items(
                                     items = watchHistory,
-                                    key = { "cw_${it.id}" }
+                                    key = { "cw_${it.mediaKey}" }
                                 ) { item ->
                                     ContinueWatchingCard(
                                         mediaItem = item,
@@ -235,6 +272,37 @@ fun MainScreen(
                                             watchHistory = WatchHistoryManager.getHistory(context)
                                             onPlayClick(item)
                                         }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (favorites.isNotEmpty()) {
+                    item(key = "my_list") {
+                        Column(modifier = Modifier.padding(vertical = SpyTubeSpacing.xs)) {
+                            FeedSectionHeader(
+                                title = "My List",
+                                onSeeAll = {
+                                    val intent = Intent(context, SeeAllActivity::class.java)
+                                    intent.putExtra("title", "My List")
+                                    intent.putExtra("items", ArrayList(favorites))
+                                    context.startActivity(intent)
+                                }
+                            )
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = SpyTubeSpacing.lg),
+                                horizontalArrangement = Arrangement.spacedBy(SpyTubeSpacing.md)
+                            ) {
+                                items(
+                                    items = favorites,
+                                    key = { "ml_${it.mediaKey}" }
+                                ) { item ->
+                                    GlassMediaCard(
+                                        mediaItem = item,
+                                        onClick = { onMediaClick(item) }
                                     )
                                 }
                             }
@@ -257,8 +325,42 @@ fun MainScreen(
                 val skipTitles = setOf("Popular Movies", "Popular TV Shows", "Trending This Week")
                 val remainingRows = contentRows.filter { it.title !in skipTitles }
                 if (remainingRows.isEmpty() && contentRows.isEmpty()) {
-                    items(4) {
-                        ShimmerRow()
+                    if (totalFetches > 0 && settledFetches >= totalFetches && failedFetches > 0) {
+                        item(key = "home_error") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = SpyTubeSpacing.xl, vertical = SpyTubeSpacing.xxl),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "Couldn't load content",
+                                    color = themeColors.textPrimary,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+                                Text(
+                                    text = "Tap Retry to try again.",
+                                    color = themeColors.textSecondary,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(modifier = Modifier.height(SpyTubeSpacing.lg))
+                                Button(
+                                    onClick = { reloadKey++ },
+                                    modifier = Modifier.heightIn(min = SpyTubeSpacing.MinTouchTarget),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = themeColors.accentRed,
+                                        contentColor = themeColors.onAccent
+                                    )
+                                ) {
+                                    Text(text = "Retry", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    } else {
+                        items(4) {
+                            ShimmerRow()
+                        }
                     }
                 } else {
                     items(
@@ -286,7 +388,7 @@ fun ContentFaceRow(
         row.title
     }
     val rowItems = remember(row.items, isTop10Row) {
-        val distinct = row.items.distinctBy { it.id }
+        val distinct = row.items.distinctBy { it.mediaKey }
         if (isTop10Row) distinct.take(10) else distinct
     }
 
@@ -309,7 +411,7 @@ fun ContentFaceRow(
         ) {
             items(
                 items = rowItems,
-                key = { "${displayTitle}_${it.id}" }
+                key = { "${displayTitle}_${it.mediaKey}" }
             ) { item ->
                 if (isTop10Row) {
                     Top10NumberedCard(
@@ -351,6 +453,7 @@ private fun FeedSectionHeader(
         Box(
             modifier = Modifier
                 .heightIn(min = SpyTubeSpacing.MinTouchTarget)
+                .focusRing(SpyTubeRadius.pill)
                 .pressableScale(seeAllInteraction, targetScale = 0.96f)
                 .clickable(
                     interactionSource = seeAllInteraction,
@@ -362,7 +465,7 @@ private fun FeedSectionHeader(
         ) {
             Text(
                 text = "See All",
-                color = colors.accentRed,
+                color = colors.accentRedText,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold
             )

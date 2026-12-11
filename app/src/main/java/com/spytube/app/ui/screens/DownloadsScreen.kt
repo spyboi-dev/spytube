@@ -2,7 +2,6 @@ package com.spytube.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import android.os.Environment
 import android.widget.Toast
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.LocalIndication
@@ -25,7 +24,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,17 +45,14 @@ import com.spytube.app.ui.components.refractiveEdge
 import com.spytube.app.ui.components.rubberBand
 import com.spytube.app.ui.theme.Black
 import com.spytube.app.ui.theme.LocalSpyTubeColors
-import com.spytube.app.ui.theme.NetflixDarkRed
 import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
-import com.spytube.app.ui.theme.rememberReducedMotion
 import com.spytube.app.ui.theme.safeTopBarPadding
 import com.spytube.app.ui.theme.tabularNums
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 import kotlin.math.roundToInt
 
 private data class DownloadItem(
@@ -137,7 +132,7 @@ fun DownloadsScreen() {
                     Box(
                         modifier = Modifier
                             .clip(SpyTubeRadius.sm)
-                            .background(Color(0x1AE50914))
+                            .background(colors.accentRed.copy(alpha = 0.10f))
                             .border(0.5.dp, colors.accentRed.copy(alpha = 0.4f), SpyTubeRadius.sm)
                             .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.5f)
                             .padding(horizontal = SpyTubeSpacing.sm, vertical = SpyTubeSpacing.xxs)
@@ -162,8 +157,8 @@ fun DownloadsScreen() {
                         modifier = Modifier
                             .padding(horizontal = SpyTubeSpacing.xxl)
                             .clip(SpyTubeRadius.xl)
-                            .background(Color(0xD9121218))
-                            .border(0.8.dp, Color(0x28FFFFFF), SpyTubeRadius.xl)
+                            .background(colors.glassSurface)
+                            .border(0.8.dp, colors.textPrimary.copy(alpha = 0.16f), SpyTubeRadius.xl)
                             .refractiveEdge(cornerRadius = 24.dp, peakAlpha = 0.5f)
                             .padding(horizontal = 32.dp, vertical = 40.dp)
                     ) {
@@ -171,8 +166,8 @@ fun DownloadsScreen() {
                             modifier = Modifier
                                 .size(72.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x1AE50914))
-                                .border(1.dp, Color(0x33E50914), CircleShape)
+                                .background(colors.accentRed.copy(alpha = 0.10f))
+                                .border(1.dp, colors.accentRed.copy(alpha = 0.20f), CircleShape)
                                 .refractiveEdge(isCircle = true, peakAlpha = 0.6f),
                             contentAlignment = Alignment.Center
                         ) {
@@ -226,6 +221,7 @@ fun DownloadsScreen() {
                                 },
                                 onPause = {
                                     PRDownloader.pause(item.downloadId.toInt())
+                                    HiCineDownloadManager.updateDownloadStatus(context, item.downloadId, HiCineDownloadManager.STATUS_PAUSED)
                                     HiCineDownloadManager.checkAndStopServiceIfIdle(context)
                                     downloads = loadDownloads(context)
                                 },
@@ -233,13 +229,11 @@ fun DownloadsScreen() {
                                     val realStatus = PRDownloader.getStatus(item.downloadId.toInt())
                                     if (realStatus == Status.PAUSED) {
                                         PRDownloader.resume(item.downloadId.toInt())
+                                        HiCineDownloadManager.updateDownloadStatus(context, item.downloadId, HiCineDownloadManager.STATUS_RUNNING)
                                         com.spytube.app.services.DownloadForegroundService.start(context, item.title)
                                     } else {
                                         Toast.makeText(context, "Resuming download...", Toast.LENGTH_SHORT).show()
-                                        val resumed = HiCineDownloadManager.resumeOldLink(context, item.downloadId)
-                                        if (!resumed) {
-                                            HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
-                                        }
+                                        HiCineDownloadManager.retryDownload(context, item.downloadId)
                                     }
                                     downloads = loadDownloads(context)
                                 }
@@ -284,10 +278,7 @@ fun DownloadsScreen() {
                                 },
                                 onResume = {
                                     Toast.makeText(context, "Retrying download...", Toast.LENGTH_SHORT).show()
-                                    val resumed = HiCineDownloadManager.resumeOldLink(context, item.downloadId)
-                                    if (!resumed) {
-                                        HiCineDownloadManager.refreshDownloadLink(context, item.downloadId)
-                                    }
+                                    HiCineDownloadManager.retryDownload(context, item.downloadId)
                                     downloads = loadDownloads(context)
                                 }
                             )
@@ -303,6 +294,7 @@ fun DownloadsScreen() {
 
 @Composable
 private fun SectionHeader(title: String, color: Color, count: Int) {
+    val colors = LocalSpyTubeColors.current
     Row(
         modifier = Modifier.padding(top = SpyTubeSpacing.sm, bottom = SpyTubeSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -310,8 +302,8 @@ private fun SectionHeader(title: String, color: Color, count: Int) {
         Box(
             modifier = Modifier
                 .clip(SpyTubeRadius.sm)
-                .background(Color(0x18FFFFFF))
-                .border(0.5.dp, Color(0x22FFFFFF), SpyTubeRadius.sm)
+                .background(colors.textPrimary.copy(alpha = 0.09f))
+                .border(0.5.dp, colors.textPrimary.copy(alpha = 0.13f), SpyTubeRadius.sm)
                 .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.4f)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
@@ -461,7 +453,6 @@ private fun DownloadCard(
 ) {
     val context = LocalContext.current
     val colors = LocalSpyTubeColors.current
-    val reducedMotion = rememberReducedMotion()
     val imageLoader = remember { coil.ImageLoader.Builder(context).build() }
 
     val isRunning = item.status == Status.RUNNING
@@ -470,54 +461,14 @@ private fun DownloadCard(
     val isFailed = item.status == Status.FAILED || item.status == Status.CANCELLED || item.status == Status.UNKNOWN
     val isPaused = item.status == Status.PAUSED
 
-    val pulseAlpha: Float
-    val gradientOffset: Float
-    if (reducedMotion || !isRunning) {
-        pulseAlpha = 1f
-        gradientOffset = 0f
-    } else {
-        val infiniteTransition = rememberInfiniteTransition(label = "downloadPulse")
-        val animatedPulse by infiniteTransition.animateFloat(
-            initialValue = 0.65f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1000, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "pulse_alpha"
-        )
-        val animatedGrad by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "gradient_offset"
-        )
-        pulseAlpha = animatedPulse
-        gradientOffset = animatedGrad
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(SpyTubeRadius.lg)
-            .background(Color(0xD9101016))
+            .background(colors.glassSurface)
             .border(
                 0.8.dp,
-                if (isRunning) Brush.linearGradient(
-                    listOf(
-                        Color(0xFFE50914).copy(alpha = 0.75f * pulseAlpha),
-                        Color(0x2AFFFFFF)
-                    )
-                )
-                else Brush.verticalGradient(
-                    listOf(
-                        Color(0x35FFFFFF),
-                        Color(0x12FFFFFF)
-                    )
-                ),
+                if (isRunning) colors.accentRed.copy(alpha = 0.5f) else colors.cardBorder,
                 SpyTubeRadius.lg
             )
             .refractiveEdge(cornerRadius = 16.dp, peakAlpha = 0.45f)
@@ -544,8 +495,8 @@ private fun DownloadCard(
                     .width(105.dp)
                     .aspectRatio(16f / 9f)
                     .clip(SpyTubeRadius.sm)
-                    .background(Color(0x33000000))
-                    .border(0.5.dp, Color(0x30FFFFFF), SpyTubeRadius.sm)
+                    .background(Black.copy(alpha = 0.20f))
+                    .border(0.5.dp, colors.textPrimary.copy(alpha = 0.19f), SpyTubeRadius.sm)
                     .refractiveEdge(cornerRadius = 8.dp, peakAlpha = 0.35f),
                 contentAlignment = Alignment.Center
             ) {
@@ -581,9 +532,9 @@ private fun DownloadCard(
                     },
                     tint = when {
                         isComplete -> White
-                        isFailed -> Color(0xFFFF5252)
-                        isPaused -> Color(0xFFFFD54F)
-                        else -> Color(0xFFFF5252).copy(alpha = if (isRunning) pulseAlpha else 0.85f)
+                        isFailed -> colors.accentRedText
+                        isPaused -> colors.accentAmber
+                        else -> colors.accentRedText.copy(alpha = 0.85f)
                     },
                     modifier = Modifier.size(if (isComplete) 30.dp else 26.dp)
                 )
@@ -607,7 +558,7 @@ private fun DownloadCard(
 
                 Text(
                     text = cleanTitle.ifBlank { "Untitled" },
-                    color = Color.White,
+                    color = colors.textPrimary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -626,12 +577,12 @@ private fun DownloadCard(
                         Box(
                             modifier = Modifier
                                 .clip(SpyTubeRadius.xs)
-                                .background(Color(0xFFE50914))
+                                .background(colors.accentRed)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = item.quality,
-                                color = Color.White,
+                                color = colors.onAccent,
                                 style = MaterialTheme.typography.labelSmall.tabularNums(),
                                 fontWeight = FontWeight.Black
                             )
@@ -642,13 +593,13 @@ private fun DownloadCard(
                         Box(
                             modifier = Modifier
                                 .clip(SpyTubeRadius.xs)
-                                .background(Color(0x28FFFFFF))
-                                .border(0.5.dp, Color(0x40FFFFFF), SpyTubeRadius.xs)
+                                .background(colors.textPrimary.copy(alpha = 0.16f))
+                                .border(0.5.dp, colors.textPrimary.copy(alpha = 0.25f), SpyTubeRadius.xs)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = seBadge,
-                                color = Color.White,
+                                color = colors.textPrimary,
                                 style = MaterialTheme.typography.labelSmall.tabularNums(),
                                 fontWeight = FontWeight.Bold
                             )
@@ -657,10 +608,10 @@ private fun DownloadCard(
 
                     if (!isComplete) {
                         val (statusText, statusBg, statusBorder, statusTextCol) = when {
-                            isRunning -> listOf("DOWNLOADING", Color(0x33E50914), Color(0x66E50914), Color(0xFFFF5252))
-                            isPaused -> listOf("PAUSED", Color(0x33FFA000), Color(0x66FFA000), Color(0xFFFFD54F))
-                            isFailed -> listOf("FAILED", Color(0x33FF1744), Color(0x66FF1744), Color(0xFFFF6E6E))
-                            isPending -> listOf("QUEUED", Color(0x28FFFFFF), Color(0x40FFFFFF), Color(0xFFEEEEEE))
+                            isRunning -> listOf("DOWNLOADING", colors.accentRed.copy(alpha = 0.20f), colors.accentRed.copy(alpha = 0.40f), colors.accentRedText)
+                            isPaused -> listOf("PAUSED", colors.accentAmber.copy(alpha = 0.20f), colors.accentAmber.copy(alpha = 0.40f), colors.accentAmber)
+                            isFailed -> listOf("FAILED", colors.accentRedText.copy(alpha = 0.20f), colors.accentRedText.copy(alpha = 0.40f), colors.accentRedText)
+                            isPending -> listOf("QUEUED", colors.textPrimary.copy(alpha = 0.16f), colors.textPrimary.copy(alpha = 0.25f), colors.textPrimary)
                             else -> listOf("", Color.Transparent, Color.Transparent, Color.Transparent)
                         }
                         if ((statusText as String).isNotEmpty()) {
@@ -685,7 +636,7 @@ private fun DownloadCard(
                     if (item.size.isNotEmpty()) {
                         Text(
                             text = item.size,
-                            color = Color(0xFFB8B8D0),
+                            color = colors.textMuted,
                             style = MaterialTheme.typography.labelMedium.tabularNums(),
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -710,7 +661,7 @@ private fun DownloadCard(
                 val totalStr = if (item.totalBytes > 0) formatBytes(item.totalBytes) else item.size
                 Text(
                     text = if (item.totalBytes > 0 || item.downloadedBytes > 0) "$downloadedStr / $totalStr" else "",
-                    color = Color(0xFFE0E0E0),
+                    color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall.tabularNums(),
                     fontWeight = FontWeight.Medium
                 )
@@ -732,21 +683,21 @@ private fun DownloadCard(
                     } else ""
                     Text(
                         text = "$speedStr$etaStr",
-                        color = Color.White,
+                        color = colors.textPrimary,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
                         fontWeight = FontWeight.Bold
                     )
                 } else if (isPaused) {
                     Text(
                         text = "${item.progress}%",
-                        color = Color(0xFFFFD54F),
+                        color = colors.accentAmber,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
                         fontWeight = FontWeight.Bold
                     )
                 } else if (isFailed) {
                     Text(
                         text = "Failed · Tap retry",
-                        color = Color(0xFFFF6E6E),
+                        color = colors.accentRedText,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -761,28 +712,20 @@ private fun DownloadCard(
                     .fillMaxWidth()
                     .height(5.dp)
                     .clip(CircleShape)
-                    .background(Color(0x28FFFFFF))
-                    .border(0.3.dp, Color(0x18FFFFFF), CircleShape)
+                    .background(colors.textPrimary.copy(alpha = 0.16f))
+                    .border(0.3.dp, colors.textPrimary.copy(alpha = 0.09f), CircleShape)
             ) {
-                val progressGradient = when {
-                    isRunning -> Brush.horizontalGradient(
-                        colors = listOf(Color(0xFFE50914), Color(0xFFFF4D4D), Color(0xFFFF8A80)),
-                        startX = -200f + gradientOffset * 600f,
-                        endX = 200f + gradientOffset * 600f
-                    )
-                    isPaused -> Brush.horizontalGradient(
-                        colors = listOf(Color(0xFFFFB300), Color(0xFFFFD54F))
-                    )
-                    else -> Brush.horizontalGradient(
-                        colors = listOf(Color(0xFFFF5252), Color(0xFFFF8A80))
-                    )
+                val progressColor = when {
+                    isRunning -> colors.accentRed
+                    isPaused -> colors.accentAmber
+                    else -> colors.accentRedText
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction = (item.progress / 100f).coerceIn(0f, 1f))
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .background(progressGradient)
+                        .background(progressColor)
                 )
             }
 
@@ -801,9 +744,9 @@ private fun DownloadCard(
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    isRunning -> Color(0xFFE50914)
-                                    isPaused -> Color(0xFFFFB300)
-                                    else -> Color(0xFFFF5252)
+                                    isRunning -> colors.accentRed
+                                    isPaused -> colors.accentAmber
+                                    else -> colors.accentRedText
                                 }
                             )
                     )
@@ -814,7 +757,7 @@ private fun DownloadCard(
                             isPaused -> "${item.progress}% paused"
                             else -> "Download paused"
                         },
-                        color = Color(0xFFB8B8D0),
+                        color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
                         fontWeight = FontWeight.Medium
                     )
@@ -827,14 +770,14 @@ private fun DownloadCard(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .border(0.6.dp, Color(0x35FFFFFF), CircleShape)
+                                .background(colors.textPrimary.copy(alpha = 0.13f))
+                                .border(0.6.dp, colors.textPrimary.copy(alpha = 0.21f), CircleShape)
                                 .refractiveEdge(isCircle = true, peakAlpha = 0.4f)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Pause,
                                 contentDescription = "Pause download",
-                                tint = Color.White,
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -844,14 +787,14 @@ private fun DownloadCard(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x2E46D369))
-                                .border(0.6.dp, Color(0x6646D369), CircleShape)
+                                .background(colors.accentGreen.copy(alpha = 0.18f))
+                                .border(0.6.dp, colors.accentGreen.copy(alpha = 0.40f), CircleShape)
                                 .refractiveEdge(isCircle = true, peakAlpha = 0.45f)
                         ) {
                             Icon(
                                 imageVector = if (isFailed) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isFailed) "Retry" else "Resume",
-                                tint = Color(0xFF46D369),
+                                tint = colors.accentGreen,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -862,14 +805,14 @@ private fun DownloadCard(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0x1AFFFFFF))
-                            .border(0.6.dp, Color(0x26FFFFFF), CircleShape)
+                            .background(colors.textPrimary.copy(alpha = 0.10f))
+                            .border(0.6.dp, colors.textPrimary.copy(alpha = 0.15f), CircleShape)
                             .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = "Delete download",
-                            tint = Color(0xFFFF7A7A),
+                            tint = colors.accentRedText,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -887,12 +830,12 @@ private fun DownloadCard(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF46D369))
+                            .background(colors.accentGreen)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (item.downloadedBytes > 0) formatBytes(item.downloadedBytes) else item.size,
-                        color = Color(0xFFB8B8D0),
+                        color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
                         fontWeight = FontWeight.Medium
                     )
@@ -902,8 +845,8 @@ private fun DownloadCard(
                     IconButton(
                         onClick = {
                             try {
-                                @Suppress("DEPRECATION")
-                                val file = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), item.fileName)
+                                val file = HiCineDownloadManager.resolveDownloadFile(context, item.fileName)
+                                    ?: throw IllegalStateException("Download file missing")
                                 val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "video/*"
@@ -918,14 +861,14 @@ private fun DownloadCard(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0x1EFFFFFF))
-                            .border(0.6.dp, Color(0x28FFFFFF), CircleShape)
+                            .background(colors.textPrimary.copy(alpha = 0.12f))
+                            .border(0.6.dp, colors.textPrimary.copy(alpha = 0.16f), CircleShape)
                             .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
                             contentDescription = "Export video",
-                            tint = Color.White,
+                            tint = colors.textPrimary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -935,14 +878,14 @@ private fun DownloadCard(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0x1AFFFFFF))
-                            .border(0.6.dp, Color(0x26FFFFFF), CircleShape)
+                            .background(colors.textPrimary.copy(alpha = 0.10f))
+                            .border(0.6.dp, colors.textPrimary.copy(alpha = 0.15f), CircleShape)
                             .refractiveEdge(isCircle = true, peakAlpha = 0.35f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = "Delete video",
-                            tint = Color(0xFFFF7A7A),
+                            tint = colors.accentRedText,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -967,17 +910,13 @@ private fun formatBytes(bytes: Long): String {
 
 private fun playDownloadedFile(context: Context, item: DownloadItem) {
     try {
-        @Suppress("DEPRECATION")
-        val file = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            item.fileName
-        )
-        if (file.exists()) {
+        val file = HiCineDownloadManager.resolveDownloadFile(context, item.fileName)
+        if (file != null && file.exists()) {
             if (item.fileName.endsWith(".zip", ignoreCase = true)) {
                 try {
                     val contentUri = androidx.core.content.FileProvider.getUriForFile(
                         context,
-                        "${context.packageName}.provider",
+                        "${context.packageName}.fileprovider",
                         file
                     )
                     val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1036,39 +975,33 @@ private fun parseSizeToBytes(sizeStr: String): Long {
 
 // ── Load Downloads ─────────────────────────────────────────────────
 
+/**
+ * Read-only: builds display rows from persisted callback status and the
+ * files on disk. Never deletes or rewrites a record — removal happens
+ * only through the explicit delete actions.
+ */
 private fun loadDownloads(context: Context): List<DownloadItem> {
     val ids = HiCineDownloadManager.getDownloadIds(context)
     if (ids.isEmpty()) return emptyList()
 
-    return ids.mapNotNull { downloadId ->
+    return ids.map { downloadId ->
         val meta = HiCineDownloadManager.getDownloadMeta(context, downloadId)
+        val fileName = meta["file"] ?: ""
 
-        var status = PRDownloader.getStatus(downloadId.toInt())
-        val totalBytes = parseSizeToBytes(meta["size"] ?: "")
+        val file = HiCineDownloadManager.resolveDownloadFile(context, fileName)
+        val tempFile = HiCineDownloadManager.resolveTempFile(context, fileName)
+        val downloadedBytes = file?.length() ?: tempFile?.length() ?: 0L
 
-        @Suppress("DEPRECATION")
-        val file = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            meta["file"] ?: ""
-        )
-        @Suppress("DEPRECATION")
-        val tempFile = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            (meta["file"] ?: "") + ".temp"
-        )
-        val downloadedBytes = if (file.exists()) file.length() else if (tempFile.exists()) tempFile.length() else 0L
+        // Real content length from the download callbacks wins; the
+        // scraped size string is only a display fallback.
+        val realTotalBytes = meta["totalBytes"]?.toLongOrNull() ?: 0L
+        val totalBytes = if (realTotalBytes > 0) realTotalBytes else parseSizeToBytes(meta["size"] ?: "")
 
-        if (status == Status.UNKNOWN || status == Status.FAILED) {
-            if (file.exists() && (totalBytes == 0L || downloadedBytes >= totalBytes * 0.90)) {
-                status = Status.COMPLETED
-            } else if (tempFile.exists()) {
-                status = Status.PAUSED
-            } else if (!file.exists()) {
-                if (status == Status.UNKNOWN) {
-                    HiCineDownloadManager.removeDownload(context, downloadId)
-                    return@mapNotNull null
-                }
-            }
+        val status = when (HiCineDownloadManager.deriveStatus(context, downloadId)) {
+            HiCineDownloadManager.STATUS_COMPLETED -> Status.COMPLETED
+            HiCineDownloadManager.STATUS_RUNNING -> Status.RUNNING
+            HiCineDownloadManager.STATUS_PAUSED -> Status.PAUSED
+            else -> Status.FAILED
         }
 
         val progress = if (status == Status.COMPLETED) {
@@ -1082,13 +1015,13 @@ private fun loadDownloads(context: Context): List<DownloadItem> {
             title = meta["title"] ?: "Unknown",
             quality = meta["quality"] ?: "",
             size = meta["size"] ?: "",
-            fileName = meta["file"] ?: "",
+            fileName = fileName,
             timestamp = meta["time"]?.toLongOrNull() ?: 0,
             status = status,
             progress = java.lang.Integer.min(100, progress),
             downloadedBytes = downloadedBytes,
             totalBytes = totalBytes,
-            localUri = if (status == Status.COMPLETED) file.toURI().toString() else null,
+            localUri = if (status == Status.COMPLETED) file?.toURI()?.toString() else null,
             posterUrl = meta["poster"]
         )
     }

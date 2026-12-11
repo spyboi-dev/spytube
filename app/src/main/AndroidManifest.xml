@@ -21,15 +21,6 @@
         android:largeHeap="true"
         android:appCategory="video">
 
-        <!-- Play Protect: signal this is a legitimate app -->
-        <meta-data
-            android:name="com.google.android.gms.version"
-            android:value="@integer/google_play_services_version" />
-
-        <meta-data
-            android:name="firebase_analytics_collection_enabled"
-            android:value="true" />
-
         <!-- Splash screen (launcher) -->
         <activity
             android:name=".SplashActivity"
@@ -72,6 +63,7 @@
 
         <activity
             android:name=".LivePlayerActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="false"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.SPYTube.Fullscreen" />

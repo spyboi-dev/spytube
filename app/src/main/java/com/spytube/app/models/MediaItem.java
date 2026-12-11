@@ -65,6 +65,15 @@ public class MediaItem implements Serializable {
         return "tv".equals(mediaType) || firstAirDate != null;
     }
 
+    /**
+     * Composite identity: TMDB ids are only unique within a media type,
+     * so a movie and a TV show can share one. Every dedupe, favorite,
+     * history and list key must use this, never the raw id alone.
+     */
+    public String getMediaKey() {
+        return (isTv() ? "tv" : "movie") + ":" + id;
+    }
+
     public boolean isAnime() {
         if (genreIds != null) {
             for (Integer genreId : genreIds) {

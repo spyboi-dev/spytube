@@ -23,6 +23,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
+import com.spytube.app.ui.theme.SpyTubeRadius
 
 enum class GlassMaterial(
     val surfaceColor: Color,
@@ -73,7 +74,7 @@ enum class GlassMaterial(
 @Composable
 fun Modifier.safeGlass(
     backdrop: Backdrop,
-    shape: Shape = RoundedCornerShape(16.dp),
+    shape: Shape = SpyTubeRadius.lg,
     width: Dp? = null,
     height: Dp? = null,
     material: GlassMaterial = GlassMaterial.Chrome,

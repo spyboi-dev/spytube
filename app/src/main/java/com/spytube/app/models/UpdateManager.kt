@@ -7,16 +7,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
-import com.google.firebase.remoteconfig.FirebaseRemoteConfig
-import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.spytube.app.api.DohTunnel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -24,19 +23,14 @@ import java.io.File
 object UpdateManager {
     private const val TAG = "UpdateManager"
 
-    // ── Firebase Remote Config keys ──
-    private const val KEY_LATEST_VERSION = "latest_version_code"
-    private const val KEY_LATEST_VERSION_NAME = "latest_version_name"
-    private const val KEY_UPDATE_URL = "update_url"
-    private const val KEY_UPDATE_MESSAGE = "update_message"
-    private const val KEY_IS_FORCE_UPDATE = "is_force_update"
-
-    // ── Fallback: spytube.in version API ──
+    // ── Website update check (spytube.in) ──
     private const val SPYTUBE_VERSION_API = "https://spytube.in/api/version"
-
-    // ── Download / website URLs ──
     private const val DEFAULT_URL = "https://spytube.in/api/download"
     const val WEBSITE_URL = "https://spytube.in"
+
+    private const val PREFS_NAME = "update_manager"
+    private const val KEY_PENDING_DOWNLOAD_ID = "pending_download_id"
+    private const val UPDATE_SUB_PATH = "updates/SPYTube-update.apk"
 
     enum class UpdateState {
         NO_UPDATE,
@@ -47,72 +41,11 @@ object UpdateManager {
     data class UpdateInfo(
         val state: UpdateState,
         val updateUrl: String = DEFAULT_URL,
-        val forceMessage: String = "A new version of SPYTube is available with important improvements and bug fixes.",
+        val forceMessage: String = "A new version of SPYTube is available.",
         val latestVersionName: String = ""
     )
 
-    // ── Primary: Firebase Remote Config ──
-    private suspend fun checkFirebase(currentVersionName: String, currentVersionCode: Int): UpdateInfo? {
-        return try {
-            val remoteConfig = FirebaseRemoteConfig.getInstance()
-            val configSettings = FirebaseRemoteConfigSettings.Builder()
-                .setMinimumFetchIntervalInSeconds(0)
-                .build()
-            remoteConfig.setConfigSettingsAsync(configSettings).await()
-
-            val defaults = mapOf(
-                KEY_LATEST_VERSION to 1L,
-                KEY_LATEST_VERSION_NAME to "1.0",
-                KEY_UPDATE_URL to DEFAULT_URL,
-                KEY_UPDATE_MESSAGE to "A new version of SPYTube is available. Please update to continue watching.",
-                KEY_IS_FORCE_UPDATE to false
-            )
-            remoteConfig.setDefaultsAsync(defaults).await()
-            remoteConfig.fetchAndActivate().await()
-
-            val rcCodeRaw = remoteConfig.getString(KEY_LATEST_VERSION).trim().removePrefix("v").removePrefix("V")
-            val rcNameRaw = remoteConfig.getString(KEY_LATEST_VERSION_NAME).trim().removePrefix("v").removePrefix("V")
-            val rcUrlRaw = remoteConfig.getString(KEY_UPDATE_URL).trim()
-            val rcMsgRaw = remoteConfig.getString(KEY_UPDATE_MESSAGE).trim()
-            val rcForce = remoteConfig.getBoolean(KEY_IS_FORCE_UPDATE)
-
-            // Determine the candidate version to compare against
-            val rcCandidateVer = when {
-                rcNameRaw.isNotBlank() && rcNameRaw != "1.0" -> rcNameRaw
-                rcCodeRaw.contains(".") -> rcCodeRaw
-                else -> ""
-            }
-            val rcCodeInt = rcCodeRaw.toIntOrNull() ?: 1
-
-            val hasSemVerUpdate = rcCandidateVer.isNotBlank() && isUpdateAvailable(currentVersionName, rcCandidateVer)
-            val hasCodeUpdate = !rcCodeRaw.contains(".") && rcCodeInt > currentVersionCode
-
-            if (hasSemVerUpdate || hasCodeUpdate) {
-                val bestVersion = if (rcCandidateVer.isNotBlank()) rcCandidateVer else rcCodeRaw
-                val bestUrl = if (rcUrlRaw.isNotBlank()) rcUrlRaw else DEFAULT_URL
-                val bestMsg = rcMsgRaw.ifBlank {
-                    "SPYTube v$bestVersion is available with improvements and bug fixes."
-                }
-                val state = if (rcForce) UpdateState.FORCE_UPDATE else UpdateState.OPTIONAL_UPDATE
-
-                Log.i(TAG, "Firebase: update found — current=$currentVersionName, latest=$bestVersion, force=$rcForce")
-                UpdateInfo(
-                    state = state,
-                    updateUrl = bestUrl,
-                    forceMessage = bestMsg,
-                    latestVersionName = bestVersion
-                )
-            } else {
-                Log.i(TAG, "Firebase: no update — current=$currentVersionName, remote=$rcCandidateVer/$rcCodeRaw")
-                UpdateInfo(UpdateState.NO_UPDATE)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Firebase Remote Config failed: ${e.message}")
-            null // null = Firebase failed, try fallback
-        }
-    }
-
-    // ── Fallback: spytube.in/api/version JSON ──
+    // ── spytube.in/api/version JSON ──
     private fun checkSpyTubeApi(currentVersionName: String, currentVersionCode: Int): UpdateInfo? {
         return try {
             val req = Request.Builder()
@@ -125,11 +58,13 @@ object UpdateManager {
             }
             val json = JsonParser.parseString(body).asJsonObject
 
-            val apiVersionName = json.get("latest_version_name")?.asString?.trim()?.removePrefix("v")?.removePrefix("V") ?: ""
-            val apiVersionCode = json.get("latest_version_code")?.asInt ?: 1
-            val apiUrl = json.get("update_url")?.asString?.trim() ?: DEFAULT_URL
-            val apiMsg = json.get("update_message")?.asString?.trim() ?: ""
-            val apiForce = json.get("is_force_update")?.asBoolean ?: false
+            val apiVersionName = json.stringOrNull("latest_version_name")
+                ?.trim()?.removePrefix("v")?.removePrefix("V") ?: ""
+            val apiVersionCode = json.intOrNull("latest_version_code") ?: 1
+            val apiUrl = json.stringOrNull("update_url")?.trim()?.takeIf { it.startsWith("https://") }
+                ?: DEFAULT_URL
+            val apiMsg = json.stringOrNull("update_message")?.trim() ?: ""
+            val apiForce = json.booleanOrNull("is_force_update") ?: false
 
             val hasSemVerUpdate = apiVersionName.isNotBlank() && isUpdateAvailable(currentVersionName, apiVersionName)
             val hasCodeUpdate = apiVersionCode > currentVersionCode
@@ -163,17 +98,11 @@ object UpdateManager {
         val currentVersionName = getAppVersionName(context)
         val currentVersionCode = getAppVersionCode(context)
 
+        // Reconcile a download that finished while the process was dead.
+        reconcilePendingDownload(context)
+
         CoroutineScope(Dispatchers.IO).launch {
-            // 1. Try Firebase Remote Config (primary)
-            var result = checkFirebase(currentVersionName, currentVersionCode)
-
-            // 2. If Firebase failed entirely (null), fallback to spytube.in/api/version
-            if (result == null) {
-                Log.i(TAG, "Firebase failed — falling back to spytube.in/api/version")
-                result = checkSpyTubeApi(currentVersionName, currentVersionCode)
-            }
-
-            // 3. If everything failed, assume no update
+            val result = checkSpyTubeApi(currentVersionName, currentVersionCode)
             val finalInfo = result ?: UpdateInfo(UpdateState.NO_UPDATE)
 
             withContext(Dispatchers.Main) {
@@ -205,63 +134,33 @@ object UpdateManager {
 
     // ── Download & Install APK ──
     fun downloadAndInstall(context: Context, url: String, onDownloadFinished: (Boolean) -> Unit) {
-        val safeUrl = if (url.startsWith("http")) url else DEFAULT_URL
+        val safeUrl = if (url.startsWith("https://")) url else DEFAULT_URL
 
         try {
             android.widget.Toast.makeText(context, "Downloading update...", android.widget.Toast.LENGTH_SHORT).show()
 
-            val fileName = "SPYTube-update.apk"
-            val subPath = "updates/$fileName"
-
-            val file = File(context.getExternalFilesDir(null), subPath)
+            val file = File(context.getExternalFilesDir(null), UPDATE_SUB_PATH)
             if (file.exists()) file.delete()
 
             val request = DownloadManager.Request(Uri.parse(safeUrl))
                 .setTitle("SPYTube Update")
                 .setDescription("Downloading latest version...")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(context, null, subPath)
+                .setDestinationInExternalFilesDir(context, null, UPDATE_SUB_PATH)
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(true)
 
             val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val downloadId = manager.enqueue(request)
+            prefs(context).edit().putLong(KEY_PENDING_DOWNLOAD_ID, downloadId).apply()
 
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: Intent) {
                     val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-                    if (id == downloadId) {
-                        ctx.unregisterReceiver(this)
-
-                        val query = DownloadManager.Query().setFilterById(downloadId)
-                        val cursor = manager.query(query)
-
-                        if (cursor.moveToFirst()) {
-                            val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                            val status = cursor.getInt(statusIndex)
-
-                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                val downloadFile = File(context.getExternalFilesDir(null), subPath)
-                                if (downloadFile.exists()) {
-                                    installApk(ctx, downloadFile)
-                                    onDownloadFinished(true)
-                                } else {
-                                    android.widget.Toast.makeText(ctx, "Error: File missing after success", android.widget.Toast.LENGTH_LONG).show()
-                                    onDownloadFinished(false)
-                                }
-                            } else {
-                                val reasonIndex = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
-                                val reason = cursor.getInt(reasonIndex)
-                                Log.e(TAG, "Download failed. Status: $status, Reason: $reason")
-                                android.widget.Toast.makeText(ctx, "Download failed. Error Code: $reason", android.widget.Toast.LENGTH_LONG).show()
-                                onDownloadFinished(false)
-                            }
-                        } else {
-                            android.widget.Toast.makeText(ctx, "Download status unknown", android.widget.Toast.LENGTH_SHORT).show()
-                            onDownloadFinished(false)
-                        }
-                        cursor.close()
-                    }
+                    if (id != downloadId) return
+                    ctx.unregisterReceiver(this)
+                    prefs(ctx).edit().remove(KEY_PENDING_DOWNLOAD_ID).apply()
+                    handleDownloadResult(ctx, manager, downloadId, onDownloadFinished)
                 }
             }
 
@@ -269,7 +168,7 @@ object UpdateManager {
                 context.registerReceiver(
                     receiver,
                     IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-                    Context.RECEIVER_EXPORTED
+                    Context.RECEIVER_NOT_EXPORTED
                 )
             } else {
                 context.registerReceiver(
@@ -284,24 +183,105 @@ object UpdateManager {
         }
     }
 
+    private fun reconcilePendingDownload(context: Context) {
+        val pendingId = prefs(context).getLong(KEY_PENDING_DOWNLOAD_ID, -1L)
+        if (pendingId == -1L) return
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val status = queryStatus(manager, pendingId)
+        when (status) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                prefs(context).edit().remove(KEY_PENDING_DOWNLOAD_ID).apply()
+                val file = File(context.getExternalFilesDir(null), UPDATE_SUB_PATH)
+                if (file.exists()) installApk(context, file)
+            }
+            DownloadManager.STATUS_FAILED -> {
+                prefs(context).edit().remove(KEY_PENDING_DOWNLOAD_ID).apply()
+            }
+            // Still running or unknown: leave the record for the receiver/next launch.
+        }
+    }
+
+    private fun handleDownloadResult(
+        context: Context,
+        manager: DownloadManager,
+        downloadId: Long,
+        onDownloadFinished: (Boolean) -> Unit
+    ) {
+        when (queryStatus(manager, downloadId)) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                val downloadFile = File(context.getExternalFilesDir(null), UPDATE_SUB_PATH)
+                if (downloadFile.exists()) {
+                    installApk(context, downloadFile)
+                    onDownloadFinished(true)
+                } else {
+                    android.widget.Toast.makeText(context, "The update file didn't finish downloading. Tap update to retry.", android.widget.Toast.LENGTH_LONG).show()
+                    onDownloadFinished(false)
+                }
+            }
+            DownloadManager.STATUS_FAILED -> {
+                Log.e(TAG, "Update download failed")
+                android.widget.Toast.makeText(context, "Download failed.", android.widget.Toast.LENGTH_LONG).show()
+                onDownloadFinished(false)
+            }
+            else -> {
+                android.widget.Toast.makeText(context, "Couldn't check the download. Tap update to retry.", android.widget.Toast.LENGTH_SHORT).show()
+                onDownloadFinished(false)
+            }
+        }
+    }
+
+    private fun queryStatus(manager: DownloadManager, downloadId: Long): Int {
+        val query = DownloadManager.Query().setFilterById(downloadId)
+        manager.query(query).use { cursor ->
+            if (cursor.moveToFirst()) {
+                val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                if (statusIndex >= 0) return cursor.getInt(statusIndex)
+            }
+        }
+        return -1
+    }
+
     fun openWebsite(context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(WEBSITE_URL))
         context.startActivity(intent)
     }
 
     private fun installApk(context: Context, file: File) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Allow SPYTube to install updates, then tap update again.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(settingsIntent)
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Install failed", e)
+            android.widget.Toast.makeText(context, "Could not open the installer.", android.widget.Toast.LENGTH_LONG).show()
         }
-        context.startActivity(intent)
     }
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun getAppVersionCode(context: Context): Int {
         return try {
@@ -327,4 +307,20 @@ object UpdateManager {
             "1.0"
         }
     }
+}
+
+// ── JsonNull-safe accessors ──
+private fun JsonObject.stringOrNull(key: String): String? {
+    val el = get(key) ?: return null
+    return if (el.isJsonPrimitive && el.asJsonPrimitive.isString) el.asString else null
+}
+
+private fun JsonObject.intOrNull(key: String): Int? {
+    val el = get(key) ?: return null
+    return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) el.asInt else null
+}
+
+private fun JsonObject.booleanOrNull(key: String): Boolean? {
+    val el = get(key) ?: return null
+    return if (el.isJsonPrimitive && el.asJsonPrimitive.isBoolean) el.asBoolean else null
 }

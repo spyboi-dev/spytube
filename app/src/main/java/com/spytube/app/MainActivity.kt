@@ -11,7 +11,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -28,6 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +64,7 @@ import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.SpyTubeTheme
 import com.spytube.app.ui.theme.SystemUiHelper
 import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.rememberReducedMotion
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,14 +84,16 @@ class MainActivity : ComponentActivity() {
         enable120fps()
 
         val isModalOverlayVisible = mutableStateOf(false)
-        val sharedGyroAngle = mutableFloatStateOf(0f)
+        val sharedGyroAngle = mutableStateOf<androidx.compose.runtime.State<Float>>(
+            androidx.compose.runtime.mutableFloatStateOf(-45f)
+        )
 
         val contentComposeView = ComposeView(this).apply {
             consumeWindowInsets = false
         }
         contentComposeView.setContent {
             val gyroAngle = rememberGyroAngle()
-            SideEffect { sharedGyroAngle.floatValue = gyroAngle }
+            SideEffect { sharedGyroAngle.value = gyroAngle }
             CompositionLocalProvider(LocalGyroAngle provides gyroAngle) {
                 SpyTubeTheme {
                     var updateInfo by remember { mutableStateOf<UpdateManager.UpdateInfo?>(null) }
@@ -166,7 +174,7 @@ class MainActivity : ComponentActivity() {
                 val navBackdrop = rememberLayerBackdrop()
                 if (!hideForModal) {
                     CompositionLocalProvider(
-                        LocalGyroAngle provides sharedGyroAngle.floatValue,
+                        LocalGyroAngle provides sharedGyroAngle.value,
                         LocalBackdropTargetView provides contentComposeView
                     ) {
                         SpyTubeTheme {
@@ -348,7 +356,7 @@ fun UpdateDialog(
                     enabled = !isDownloading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SpyTubeSpacing.MinTouchTarget),
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.pill,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentRed,
@@ -380,7 +388,7 @@ fun UpdateDialog(
                     onClick = onDownloadFromWebsite,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SpyTubeSpacing.MinTouchTarget),
+                        .heightIn(min = SpyTubeSpacing.MinTouchTarget),
                     shape = SpyTubeRadius.pill,
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -443,33 +451,77 @@ fun AppNavHost(
             .fillMaxSize()
             .background(colors.bgGradient)
     ) {
-        Crossfade(
-            targetState = currentTab,
-            animationSpec = tween(SpyTubeMotion.DurationFast),
-            modifier = Modifier.fillMaxSize(),
-            label = "tabCrossfade"
-        ) { tab ->
-            when (tab) {
-                0 -> MainScreen(
-                    backdrop = backdrop,
-                    onMediaClick = onMediaClick,
-                    onPlayClick = onPlayClick,
-                    onSearchClick = { GlobalNavState.currentTab.value = 4 }
-                )
-                1 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
-                    MoviesSeriesScreen(onMediaClick = onMediaClick)
-                }
-                2 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
-                    LiveTvScreen()
-                }
-                3 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
-                    DownloadsScreen()
-                }
-                4 -> Box(Modifier.fillMaxSize()) {
-                    SearchScreen(backdrop = backdrop, onMediaClick = onMediaClick)
+        // Keep visited tabs composed: switching back restores scroll and data
+        // instead of disposing the screen and refetching everything.
+        val reducedMotion = rememberReducedMotion()
+        var visitedTabs by remember { mutableStateOf(setOf(0)) }
+        LaunchedEffect(currentTab) {
+            if (currentTab !in visitedTabs) visitedTabs = visitedTabs + currentTab
+        }
+
+        @Composable
+        fun TabLayer(tab: Int, selected: Boolean) {
+            val layerAlpha by animateFloatAsState(
+                targetValue = if (selected) 1f else 0f,
+                animationSpec = if (reducedMotion) {
+                    snap()
+                } else {
+                    tween(120, easing = SpyTubeMotion.EaseOutStrong)
+                },
+                label = "tabLayerAlpha"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (selected) 2f else 0f)
+                    .graphicsLayer { alpha = layerAlpha }
+                    .then(
+                        if (selected) Modifier
+                        else Modifier.clearAndSetSemantics {}
+                    )
+            ) {
+                when (tab) {
+                    0 -> MainScreen(
+                        backdrop = backdrop,
+                        onMediaClick = onMediaClick,
+                        onPlayClick = onPlayClick,
+                        onSearchClick = { GlobalNavState.currentTab.value = 4 }
+                    )
+                    1 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
+                        MoviesSeriesScreen(onMediaClick = onMediaClick)
+                    }
+                    2 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
+                        LiveTvScreen()
+                    }
+                    3 -> Box(Modifier.fillMaxSize().safeLayerBackdrop(backdrop)) {
+                        DownloadsScreen()
+                    }
+                    4 -> Box(Modifier.fillMaxSize()) {
+                        SearchScreen(backdrop = backdrop, onMediaClick = onMediaClick)
+                    }
                 }
             }
         }
+
+        visitedTabs.filter { it != currentTab }.forEach { tab ->
+            key(tab) { TabLayer(tab, selected = false) }
+        }
+        // Touch blocker: hidden layers sit below this and never receive input;
+        // the selected layer renders above it.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(1f)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                                .changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        )
+        key(currentTab) { TabLayer(currentTab, selected = true) }
 
         if (showFloatingNav) {
             SpyTubeFloatingBottomNav(

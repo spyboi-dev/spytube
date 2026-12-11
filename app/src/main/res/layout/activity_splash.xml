@@ -1,26 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
 
-    <!-- ExoPlayer for Android 12/Unisoc Fix -->
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/splash_player_view"
+    <ImageView
+        android:id="@+id/splash_logo"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:visibility="gone"
-        app:use_controller="false"
-        app:resize_mode="fill"
-        app:shutter_background_color="@android:color/transparent" />
+        android:layout_marginHorizontal="36dp"
+        android:adjustViewBounds="true"
+        android:alpha="0"
+        android:contentDescription="@string/app_name"
+        android:scaleType="fitCenter"
+        android:src="@drawable/splash_logo" />
 
-    <!-- Legacy VideoView for Android 15+ (Works better on newer OS) -->
-    <VideoView
-        android:id="@+id/splash_video_view"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
+    <ProgressBar
+        android:id="@+id/splash_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="120dp"
+        android:layout_height="2dp"
         android:layout_gravity="center"
-        android:visibility="gone" />
+        android:layout_marginTop="96dp"
+        android:indeterminate="true"
+        android:indeterminateTint="#E50914"
+        android:visibility="invisible" />
 
 </FrameLayout>

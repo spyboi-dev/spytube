@@ -4,12 +4,13 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.spytube.app.api.ApiClient
@@ -29,7 +31,9 @@ import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeMotion
 import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
+import com.spytube.app.ui.components.ShimmerRow
 import com.spytube.app.ui.theme.White
+import com.spytube.app.ui.theme.focusRing
 import com.spytube.app.ui.theme.frostedGlass
 import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.safeTopBarPadding
@@ -48,12 +52,24 @@ fun MoviesSeriesScreen(
     var seriesRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
     var animeRows by remember { mutableStateOf<List<ContentRow>>(emptyList()) }
 
+    // Per-tab fetch accounting: settled==total with failures -> error, else skeleton
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var movieSettled by remember { mutableIntStateOf(0) }
+    var movieFailed by remember { mutableIntStateOf(0) }
+    var seriesSettled by remember { mutableIntStateOf(0) }
+    var seriesFailed by remember { mutableIntStateOf(0) }
+    var animeSettled by remember { mutableIntStateOf(0) }
+    var animeFailed by remember { mutableIntStateOf(0) }
+
     val context = LocalContext.current
     val colors = LocalSpyTubeColors.current
     val listState = rememberLazyListState()
 
-    // Load movies
-    LaunchedEffect(Unit) {
+    // Load movies (14 fetches)
+    LaunchedEffect(reloadKey) {
+        movieSettled = 0
+        movieFailed = 0
+        movieRows = emptyList()
         val tmdbService = ApiClient.getTmdbService()
         val apiKey = ApiClient.getApiKey(context)
         val rows = mutableListOf<ContentRow>()
@@ -61,11 +77,13 @@ fun MoviesSeriesScreen(
         fun fetch(call: Call<TmdbResponse>, title: String) {
             call.enqueue(object : Callback<TmdbResponse> {
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
+                    movieSettled++
+                    if (!response.isSuccessful) movieFailed++
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
                             val items = allItems
                                 .filter { !it.posterPath.isNullOrEmpty() }
-                                .distinctBy { it.id }
+                                .distinctBy { it.mediaKey }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 movieRows = rows.toList()
@@ -73,7 +91,10 @@ fun MoviesSeriesScreen(
                         }
                     }
                 }
-                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {}
+                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {
+                    movieSettled++
+                    movieFailed++
+                }
             })
         }
 
@@ -93,8 +114,11 @@ fun MoviesSeriesScreen(
         fetch(tmdbService.discoverMovies(apiKey, "10751", "popularity.desc"), "Family")
     }
 
-    // Load series
-    LaunchedEffect(Unit) {
+    // Load series (12 fetches)
+    LaunchedEffect(reloadKey) {
+        seriesSettled = 0
+        seriesFailed = 0
+        seriesRows = emptyList()
         val tmdbService = ApiClient.getTmdbService()
         val apiKey = ApiClient.getApiKey(context)
         val rows = mutableListOf<ContentRow>()
@@ -102,11 +126,13 @@ fun MoviesSeriesScreen(
         fun fetch(call: Call<TmdbResponse>, title: String) {
             call.enqueue(object : Callback<TmdbResponse> {
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
+                    seriesSettled++
+                    if (!response.isSuccessful) seriesFailed++
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
                             val items = allItems
                                 .filter { !it.posterPath.isNullOrEmpty() }
-                                .distinctBy { it.id }
+                                .distinctBy { it.mediaKey }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 seriesRows = rows.toList()
@@ -114,7 +140,10 @@ fun MoviesSeriesScreen(
                         }
                     }
                 }
-                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {}
+                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {
+                    seriesSettled++
+                    seriesFailed++
+                }
             })
         }
 
@@ -132,8 +161,11 @@ fun MoviesSeriesScreen(
         fetch(tmdbService.discoverTv(apiKey, "99", "popularity.desc"), "Documentaries")
     }
 
-    // Load Anime
-    LaunchedEffect(Unit) {
+    // Load Anime (8 fetches)
+    LaunchedEffect(reloadKey) {
+        animeSettled = 0
+        animeFailed = 0
+        animeRows = emptyList()
         val tmdbService = ApiClient.getTmdbService()
         val apiKey = ApiClient.getApiKey(context)
         val rows = mutableListOf<ContentRow>()
@@ -141,11 +173,13 @@ fun MoviesSeriesScreen(
         fun fetch(call: Call<TmdbResponse>, title: String) {
             call.enqueue(object : Callback<TmdbResponse> {
                 override fun onResponse(call: Call<TmdbResponse>, response: Response<TmdbResponse>) {
+                    animeSettled++
+                    if (!response.isSuccessful) animeFailed++
                     if (response.isSuccessful) {
                         response.body()?.results?.let { allItems ->
                             val items = allItems
                                 .filter { !it.posterPath.isNullOrEmpty() }
-                                .distinctBy { it.id }
+                                .distinctBy { it.mediaKey }
                             if (items.isNotEmpty()) {
                                 rows.add(ContentRow(title, items))
                                 animeRows = rows.toList()
@@ -153,7 +187,10 @@ fun MoviesSeriesScreen(
                         }
                     }
                 }
-                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {}
+                override fun onFailure(call: Call<TmdbResponse>, t: Throwable) {
+                    animeSettled++
+                    animeFailed++
+                }
             })
         }
 
@@ -177,7 +214,11 @@ fun MoviesSeriesScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .safeTopBarPadding(),
-            contentPadding = PaddingValues(top = SpyTubeSpacing.md, bottom = 112.dp)
+            contentPadding = PaddingValues(
+                top = SpyTubeSpacing.md,
+                bottom = SpyTubeSpacing.NavClearance +
+                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            )
         ) {
             // Segmented glass toggle (48dp touch targets + WCAG AAA inactive contrast)
             item {
@@ -205,7 +246,7 @@ fun MoviesSeriesScreen(
             item {
                 Crossfade(
                     targetState = selectedTabIndex,
-                    animationSpec = tween(SpyTubeMotion.DurationFast),
+                    animationSpec = tween(120, easing = SpyTubeMotion.EaseOutStrong),
                     label = "moviesSeriesTab"
                 ) { tabIndex ->
                     val rows = when (tabIndex) {
@@ -213,9 +254,60 @@ fun MoviesSeriesScreen(
                         1 -> seriesRows
                         else -> animeRows
                     }
+                    val settled = when (tabIndex) {
+                        0 -> movieSettled >= 14
+                        1 -> seriesSettled >= 12
+                        else -> animeSettled >= 8
+                    }
+                    val failed = when (tabIndex) {
+                        0 -> movieFailed
+                        1 -> seriesFailed
+                        else -> animeFailed
+                    }
                     Column {
-                        rows.forEach { row ->
-                            ContentFaceRow(row = row, onMediaClick = onMediaClick)
+                        if (rows.isEmpty()) {
+                            if (settled && failed > 0) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = SpyTubeSpacing.xl,
+                                            vertical = SpyTubeSpacing.xxl
+                                        ),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "Couldn't load content",
+                                        color = colors.textPrimary,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+                                    Text(
+                                        text = "Tap Retry to try again.",
+                                        color = colors.textSecondary,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Spacer(modifier = Modifier.height(SpyTubeSpacing.lg))
+                                    Button(
+                                        onClick = { reloadKey++ },
+                                        modifier = Modifier.heightIn(
+                                            min = SpyTubeSpacing.MinTouchTarget
+                                        ),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.accentRed,
+                                            contentColor = colors.onAccent
+                                        )
+                                    ) {
+                                        Text(text = "Retry", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            } else {
+                                repeat(3) { ShimmerRow() }
+                            }
+                        } else {
+                            rows.forEach { row ->
+                                ContentFaceRow(row = row, onMediaClick = onMediaClick)
+                            }
                         }
                     }
                 }
@@ -234,23 +326,16 @@ private fun ToggleTab(label: String, isSelected: Boolean, onClick: () -> Unit) {
         animationSpec = tween(SpyTubeMotion.DurationFast),
         label = "toggleBg"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) colors.accentRed.copy(alpha = 0.5f) else Color.Transparent,
-        animationSpec = tween(SpyTubeMotion.DurationFast),
-        label = "toggleBorder"
-    )
-
     Box(
         modifier = Modifier
             .heightIn(min = SpyTubeSpacing.MinTouchTarget)
+            .semantics(mergeDescendants = true) {}
+            .focusRing(SpyTubeRadius.pill)
             .pressableScale(interactionSource, targetScale = 0.96f)
             .clip(SpyTubeRadius.pill)
             .background(bgColor)
-            .then(
-                if (isSelected) Modifier.border(0.5.dp, borderColor, SpyTubeRadius.pill)
-                else Modifier
-            )
-            .clickable(
+            .selectable(
+                selected = isSelected,
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Tab

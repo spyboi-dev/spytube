@@ -19,11 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -48,6 +51,10 @@ object SpyTubeSpacing {
     val xxl: Dp = 32.dp
     val xxxl: Dp = 48.dp
     val MinTouchTarget: Dp = 48.dp
+
+    // Bottom clearance so list tails clear the floating nav:
+    // 64dp bar + 16dp float + 24dp breathing room (inset added by caller).
+    val NavClearance: Dp = 104.dp
 }
 
 // ── v1.6 Shape Lock (Single Radius Scale) ──────────────────────────────
@@ -163,12 +170,14 @@ data class SpyTubeExtendedColors(
     val glassSurface: Color,
     val glassBorder: Color,
     val accentRed: Color,
+    val accentRedText: Color,
     val accentRedGlow: Color,
     val accentBlue: Color,
     val accentCyan: Color,
     val accentGreen: Color,
     val accentGold: Color,
     val accentAmber: Color,
+    val onAccent: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
@@ -186,12 +195,14 @@ val DarkExtendedColors = SpyTubeExtendedColors(
     glassSurface = Color(0xB814141A), // 72% obsidian tint for WCAG AAA readability
     glassBorder = Color(0x14FFFFFF),
     accentRed = NetflixRed,           // Locked single brand accent (#E50914)
+    accentRedText = Color(0xFFFF5252), // Red for text on dark: 5.94:1 on #101016 (AA); #E50914 is 4.23:1
     accentRedGlow = NetflixRed.copy(alpha = 0.35f),
     accentBlue = NetflixRed,
     accentCyan = NetflixRed,
     accentGreen = Color(0xFF46D369),  // Semantic live / completed indicator
     accentGold = Color(0xFFFFD700),   // Semantic star rating gold
     accentAmber = Color(0xFFFFB74D),  // Semantic paused / warning indicator
+    onAccent = Color.White,           // Content on accentRed fills (4.79:1)
     textPrimary = Color(0xFFF0F0FF),  // 17.85:1 on #050510, 16.23:1 on #141414 (WCAG AAA)
     textSecondary = Color(0xFFD0D0E0),// 11.90:1 on #141414 (WCAG AAA)
     textMuted = Color(0xFFA8A8C0),    // 7.92:1 on #141414 (WCAG AAA >= 7.0:1)
@@ -209,12 +220,14 @@ val LightExtendedColors = SpyTubeExtendedColors(
     glassSurface = Color(0xFFF0F0F8),
     glassBorder = Color(0x15000000),
     accentRed = Color(0xFFE50914),
+    accentRedText = Color(0xFFC62828),
     accentRedGlow = Color(0x20E50914),
     accentBlue = Color(0xFFE50914),
     accentCyan = Color(0xFFE50914),
     accentGreen = Color(0xFF00C853),
     accentGold = Color(0xFFD99B00),
     accentAmber = Color(0xFFE67E22),
+    onAccent = Color.White,
     textPrimary = Color(0xFF1A1A2E),
     textSecondary = Color(0xFF3E3E50),
     textMuted = Color(0xFF555568),
@@ -223,12 +236,16 @@ val LightExtendedColors = SpyTubeExtendedColors(
     linkBlueDim = Color(0xFFB20710)
 )
 
+// Single family by decision: poster artwork carries display weight in a
+// catalog UI, and one platform face keeps small-size legibility uniform.
+// Hierarchy comes from weight, size, and tracking tokens below.
 val SpyTubeTypography = Typography(
     headlineLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 32.sp, letterSpacing = (-0.6).sp),
     titleLarge = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp, letterSpacing = (-0.4).sp),
     titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, letterSpacing = (-0.2).sp),
     bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp, letterSpacing = (-0.1).sp),
     bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, letterSpacing = (-0.1).sp),
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp, letterSpacing = 0.1.sp)
 )
@@ -284,6 +301,21 @@ fun Modifier.pressableScale(
         scaleX = scale
         scaleY = scale
     }
+}
+
+/**
+ * Visible keyboard / D-pad / switch focus ring for controls whose ripple is
+ * suppressed (indication = null). Draws a 2dp accent border only while focused.
+ */
+fun Modifier.focusRing(shape: Shape = SpyTubeRadius.md): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    val colors = LocalSpyTubeColors.current
+    this
+        .onFocusChanged { focused = it.isFocused }
+        .then(
+            if (focused) Modifier.border(2.dp, colors.accentRedText, shape)
+            else Modifier
+        )
 }
 
 fun Modifier.frostedGlass(shape: Shape) = composed {

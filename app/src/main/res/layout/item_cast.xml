@@ -11,15 +11,24 @@
         android:layout_width="80dp"
         android:layout_height="80dp"
         app:cardCornerRadius="40dp"
-        app:cardBackgroundColor="@color/surface_light"
+        app:cardBackgroundColor="#1A1A1F"
         app:cardElevation="0dp">
 
         <ImageView
             android:id="@+id/profile_image"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:scaleType="centerCrop"
-            android:src="@drawable/ic_home" />
+            android:scaleType="centerCrop" />
+
+        <TextView
+            android:id="@+id/initials"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:textColor="#FFFFFF"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
     </androidx.cardview.widget.CardView>
 

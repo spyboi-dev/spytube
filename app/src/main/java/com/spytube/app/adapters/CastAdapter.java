@@ -48,12 +48,14 @@ public class CastAdapter extends RecyclerView.Adapter<CastAdapter.ViewHolder> {
 
     public class ViewHolder extends RecyclerView.ViewHolder {
         ImageView profileImage;
+        TextView initials;
         TextView actorName;
         TextView characterName;
 
         ViewHolder(View itemView) {
             super(itemView);
             profileImage = itemView.findViewById(R.id.profile_image);
+            initials = itemView.findViewById(R.id.initials);
             actorName = itemView.findViewById(R.id.actor_name);
             characterName = itemView.findViewById(R.id.character_name);
         }
@@ -61,18 +63,35 @@ public class CastAdapter extends RecyclerView.Adapter<CastAdapter.ViewHolder> {
         void bind(CreditsResponse.CastMember member) {
             actorName.setText(member.name);
             characterName.setText(member.character);
+            profileImage.setContentDescription(member.name);
 
             String profileUrl = ApiClient.getProfileUrl(member.profile_path);
             if (profileUrl != null) {
+                initials.setVisibility(View.GONE);
+                profileImage.setVisibility(View.VISIBLE);
                 profileImage.clearColorFilter();
                 Glide.with(context)
                         .load(profileUrl)
                         .transform(new CircleCrop())
                         .into(profileImage);
             } else {
-                profileImage.setImageResource(R.drawable.ic_home);
-                profileImage.setColorFilter(context.getResources().getColor(R.color.text_muted, null));
+                // No photo: initials tile, never a generic home icon
+                Glide.with(context).clear(profileImage);
+                profileImage.setVisibility(View.GONE);
+                initials.setText(initialsOf(member.name));
+                initials.setVisibility(View.VISIBLE);
             }
+        }
+
+        private String initialsOf(String name) {
+            if (name == null || name.trim().isEmpty()) return "?";
+            String[] parts = name.trim().split("\\s+");
+            StringBuilder sb = new StringBuilder();
+            sb.append(Character.toUpperCase(parts[0].charAt(0)));
+            if (parts.length > 1) {
+                sb.append(Character.toUpperCase(parts[parts.length - 1].charAt(0)));
+            }
+            return sb.toString();
         }
     }
 }

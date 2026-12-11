@@ -7,18 +7,127 @@ import android.os.Environment
 import android.util.Log
 import android.widget.Toast
 import com.spytube.app.api.NxShaExtractor
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Collections
 
 
 object HiCineDownloadManager {
 
     private const val TAG = "HiCineDownload"
+
+    // Persisted download states (dl_<id>_status). Completion is written by
+    // the PRDownloader callbacks, never guessed from file size in the UI.
+    const val STATUS_RUNNING = "RUNNING"
+    const val STATUS_COMPLETED = "COMPLETED"
+    const val STATUS_FAILED = "FAILED"
+    const val STATUS_PAUSED = "PAUSED"
+
+    private val retryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Download ids with a retry already in flight (single owner per retry). */
+    private val retriesInFlight: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
+
+    /** Last persisted real content length per download, to throttle prefs writes. */
+    private val lastPersistedTotals = Collections.synchronizedMap(mutableMapOf<Long, Long>())
+
+    // ── Storage (scoped-storage safe) ──────────────────────────────
+
+    /**
+     * App-specific external Downloads dir. Works at targetSdk 36 on
+     * Android 11+ with no storage permission. Falls back to internal
+     * storage when external storage is unavailable.
+     */
+    @JvmStatic
+    fun downloadDir(context: Context): File {
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyDownloadDir(): File =
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+
+    /** File name only — a stored name can never escape the download dirs. */
+    private fun safeFileName(fileName: String): String = File(fileName).name
+
+    /**
+     * Resolve a download's file: new app-specific dir first, then the
+     * legacy public Downloads dir so pre-fix downloads stay playable.
+     */
+    @JvmStatic
+    fun resolveDownloadFile(context: Context, fileName: String): File? {
+        if (fileName.isBlank()) return null
+        val name = safeFileName(fileName)
+        val current = File(downloadDir(context), name)
+        if (current.exists()) return current
+        val legacy = File(legacyDownloadDir(), name)
+        return if (legacy.exists()) legacy else null
+    }
+
+    /** The .temp partial for [fileName], wherever it currently lives. */
+    @JvmStatic
+    fun resolveTempFile(context: Context, fileName: String): File? {
+        if (fileName.isBlank()) return null
+        val tempName = safeFileName(fileName) + ".temp"
+        val current = File(downloadDir(context), tempName)
+        if (current.exists()) return current
+        val legacy = File(legacyDownloadDir(), tempName)
+        return if (legacy.exists()) legacy else null
+    }
+
+    // ── Filenames ──────────────────────────────────────────────────
+
+    /** Quality strings come from scrapers; keep only filename-safe chars. */
+    fun sanitizeQuality(quality: String): String =
+        quality.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_', '.', ' ')
+            .take(24)
+            .ifEmpty { "Unknown" }
+
+    private fun sourceHash(link: HiCineDownloadLink): String {
+        val input = "${link.source}|${link.workerUrl}|${link.vcloudUrl}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(4).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Unique per item: title + media type + TMDB id + S/E + quality +
+     * source hash. Two items can never share a file, so deleting one
+     * download cannot remove another's.
+     */
+    fun buildFileName(
+        title: String,
+        link: HiCineDownloadLink,
+        tmdbId: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        ext: String
+    ): String {
+        val safeTitle = title.replace(Regex("[^a-zA-Z0-9()\\-_ ]"), "")
+            .trim().replace(Regex("\\s+"), " ").take(60).trim().ifEmpty { "Download" }
+        val mediaTag = if (isTv) "tv" else "movie"
+        val idTag = tmdbId.filter { it.isDigit() }.ifEmpty { "0" }
+        val episodeTag = if (isTv) "_S%02dE%02d".format(season, episode) else ""
+        return "${safeTitle}_${mediaTag}${idTag}${episodeTag}_${sanitizeQuality(link.quality)}_${sourceHash(link)}.$ext"
+    }
+
+    /** Identity of one downloadable item at one quality, for dedupe. */
+    private fun itemKey(tmdbId: String, isTv: Boolean, season: Int, episode: Int, quality: String): String =
+        "${if (isTv) "tv" else "movie"}:${tmdbId.filter { it.isDigit() }}:$season:$episode:${sanitizeQuality(quality).lowercase()}"
 
     // ── Link Parsing ───────────────────────────────────────────────
 
@@ -168,7 +277,6 @@ object HiCineDownloadManager {
         // Enqueue in Android DownloadManager
         return withContext(Dispatchers.Main) {
             try {
-                val sanitizedTitle = title.replace(Regex("[^a-zA-Z0-9()\\-_ ]"), "").trim()
                 val isM3u8 = downloadUrl.contains(".m3u8") || link.size.contains("HLS", ignoreCase = true)
                 val isZip = downloadUrl.contains(".zip", ignoreCase = true) || link.description.contains(".zip", ignoreCase = true)
                 val ext = when {
@@ -176,10 +284,25 @@ object HiCineDownloadManager {
                     isZip -> "zip"
                     else -> "mkv"
                 }
-                val fileName = "${sanitizedTitle}_${link.quality}.$ext"
+                val fileName = buildFileName(title, link, tmdbId, isTv, season, episode, ext)
 
-                @Suppress("DEPRECATION")
-                val dirPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+                // Dedupe: the same item at the same quality already active
+                // (or already completed on disk) must not start twice.
+                if (replaceDownloadId == null) {
+                    findActiveDownload(context, tmdbId, isTv, season, episode, link.quality)?.let { existingId ->
+                        Toast.makeText(context, "Already downloading: $title (${link.quality})", Toast.LENGTH_SHORT).show()
+                        return@withContext existingId
+                    }
+                }
+
+                val dirPath = downloadDir(context).absolutePath
+
+                // A retry under a new name keeps the old partial bytes:
+                // move the .temp next to the new name so PRDownloader
+                // resumes instead of restarting from zero.
+                if (replaceDownloadId != null) {
+                    migratePartial(context, replaceDownloadId, fileName)
+                }
 
                 val downloadReq = PRDownloader.download(downloadUrl, dirPath, fileName)
                     .setHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -195,23 +318,40 @@ object HiCineDownloadManager {
                     downloadReq.setHeader("Origin", "https://nxsha.space")
                 }
 
-                val downloadId = downloadReq.build()
-                    .start(object : com.downloader.OnDownloadListener {
-                        override fun onDownloadComplete() {
-                            Log.d(TAG, "Download completed: $fileName")
-                            checkAndStopServiceIfIdle(context)
-                        }
-                        override fun onError(error: com.downloader.Error?) {
-                            Log.e(TAG, "Download error for $fileName: ${error?.connectionException?.message ?: "Unknown"}")
-                            checkAndStopServiceIfIdle(context)
-                        }
-                    })
+                var newDownloadId = -1L
 
-                // Save download info for tracking in DownloadsScreen
+                // Build first so the id exists, persist the record, then
+                // start: a fast completion can never fire its callback
+                // before the record (and its status) is on disk.
+                val request = downloadReq.build()
+                val downloadId = request.downloadId
+                newDownloadId = downloadId.toLong()
+                request.setOnProgressListener { progress ->
+                    val id = newDownloadId
+                    if (id > 0 && progress.totalBytes > 0 && lastPersistedTotals[id] != progress.totalBytes) {
+                        lastPersistedTotals[id] = progress.totalBytes
+                        updateDownloadProgress(context, id, progress.totalBytes)
+                    }
+                }
+                val carriedTotalBytes = replaceDownloadId
+                    ?.let { getDownloadMeta(context, it)["totalBytes"]?.toLongOrNull() } ?: 0L
                 if (replaceDownloadId != null) {
                     removeDownload(context, replaceDownloadId)
                 }
-                saveDownloadInfo(context, downloadId.toLong(), title, link.quality, link.size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, downloadUrl)
+                saveDownloadInfo(context, newDownloadId, title, link.quality, link.size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, downloadUrl)
+                if (carriedTotalBytes > 0) updateDownloadProgress(context, newDownloadId, carriedTotalBytes)
+
+                request.start(object : com.downloader.OnDownloadListener {
+                    override fun onDownloadComplete() {
+                        Log.d(TAG, "Download completed: $fileName")
+                        onDownloadFinished(context, newDownloadId, fileName)
+                    }
+                    override fun onError(error: com.downloader.Error?) {
+                        Log.e(TAG, "Download error for $fileName: ${error?.connectionException?.message ?: "Unknown"}")
+                        updateDownloadStatus(context, newDownloadId, STATUS_FAILED)
+                        checkAndStopServiceIfIdle(context)
+                    }
+                })
 
                 // Start ForegroundService with WakeLock to prevent downloads from stopping when screen turns off
                 com.spytube.app.services.DownloadForegroundService.start(context, "$title (${link.quality})")
@@ -332,7 +472,129 @@ object HiCineDownloadManager {
             .putInt("dl_${downloadId}_season", season)
             .putInt("dl_${downloadId}_episode", episode)
             .putString("dl_${downloadId}_url", downloadUrl)
+            .putString("dl_${downloadId}_status", STATUS_RUNNING)
+            .putLong("dl_${downloadId}_totalBytes", 0L)
             .apply()
+    }
+
+    /** Persist the callback-driven status; the UI never guesses completion. */
+    fun updateDownloadStatus(context: Context, downloadId: Long, status: String) {
+        if (downloadId <= 0) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("dl_${downloadId}_status", status).apply()
+    }
+
+    /** Persist the real content length reported by PRDownloader. */
+    fun updateDownloadProgress(context: Context, downloadId: Long, totalBytes: Long) {
+        if (downloadId <= 0 || totalBytes <= 0) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong("dl_${downloadId}_totalBytes", totalBytes).apply()
+    }
+
+    /**
+     * PRDownloader reports completion; verify it against the real content
+     * length when one is known before persisting COMPLETED.
+     */
+    private fun onDownloadFinished(context: Context, downloadId: Long, fileName: String) {
+        if (downloadId > 0) {
+            val meta = getDownloadMeta(context, downloadId)
+            val totalBytes = meta["totalBytes"]?.toLongOrNull() ?: 0L
+            val file = resolveDownloadFile(context, fileName)
+            val complete = file != null && file.length() > 0 &&
+                (totalBytes <= 0 || file.length() >= totalBytes)
+            updateDownloadStatus(context, downloadId, if (complete) STATUS_COMPLETED else STATUS_FAILED)
+            if (file != null && totalBytes <= 0) updateDownloadProgress(context, downloadId, file.length())
+        }
+        checkAndStopServiceIfIdle(context)
+    }
+
+    /**
+     * Display status for one download. Read-only: derives from the
+     * persisted callback status, PRDownloader's live status, and the
+     * files on disk. A finished PRDownloader download renames .temp to
+     * the final name, so a final file with no .temp and no active
+     * PRDownloader status is complete; when the real content length is
+     * known the file must reach it.
+     */
+    @JvmStatic
+    fun deriveStatus(context: Context, downloadId: Long): String {
+        val meta = getDownloadMeta(context, downloadId)
+        val fileName = meta["file"] ?: ""
+        val persisted = meta["status"] ?: ""
+        val totalBytes = meta["totalBytes"]?.toLongOrNull() ?: 0L
+        val file = resolveDownloadFile(context, fileName)
+        val temp = resolveTempFile(context, fileName)
+
+        when (PRDownloader.getStatus(downloadId.toInt())) {
+            com.downloader.Status.RUNNING, com.downloader.Status.QUEUED -> return STATUS_RUNNING
+            com.downloader.Status.PAUSED -> return STATUS_PAUSED
+            com.downloader.Status.COMPLETED -> {
+                return if (file != null && file.length() > 0 &&
+                    (totalBytes <= 0 || file.length() >= totalBytes)
+                ) STATUS_COMPLETED else STATUS_FAILED
+            }
+            else -> Unit // FAILED / CANCELLED / UNKNOWN: fall through to persisted state
+        }
+
+        if (persisted == STATUS_COMPLETED) {
+            return if (file != null && file.length() > 0 &&
+                (totalBytes <= 0 || file.length() >= totalBytes)
+            ) STATUS_COMPLETED else STATUS_FAILED
+        }
+        if (file != null && temp == null && file.length() > 0 &&
+            (totalBytes <= 0 || file.length() >= totalBytes)
+        ) {
+            return STATUS_COMPLETED
+        }
+        if (temp != null) return STATUS_PAUSED
+        return STATUS_FAILED
+    }
+
+    /** An already-active (or completed) download for the same item+quality. */
+    private fun findActiveDownload(
+        context: Context, tmdbId: String, isTv: Boolean,
+        season: Int, episode: Int, quality: String
+    ): Long? {
+        if (tmdbId.isBlank()) return null
+        val wanted = itemKey(tmdbId, isTv, season, episode, quality)
+        for (id in getDownloadIds(context)) {
+            val meta = getDownloadMeta(context, id)
+            val existing = itemKey(
+                meta["tmdbId"] ?: "",
+                meta["isTv"].toBoolean(),
+                meta["season"]?.toIntOrNull() ?: 0,
+                meta["episode"]?.toIntOrNull() ?: 0,
+                meta["quality"] ?: ""
+            )
+            if (existing != wanted) continue
+            val status = deriveStatus(context, id)
+            if (status == STATUS_RUNNING || status == STATUS_PAUSED || status == STATUS_COMPLETED) {
+                return id
+            }
+        }
+        return null
+    }
+
+    /**
+     * Move an existing partial (.temp, or a legacy final file that never
+     * completed) next to [newFileName] in the current download dir so a
+     * retry resumes from those bytes instead of discarding them.
+     */
+    private fun migratePartial(context: Context, oldDownloadId: Long, newFileName: String) {
+        try {
+            val oldFileName = getDownloadMeta(context, oldDownloadId)["file"] ?: return
+            if (oldFileName.isBlank()) return
+            val targetTemp = File(downloadDir(context), safeFileName(newFileName) + ".temp")
+            if (targetTemp.exists()) return
+            val source = resolveTempFile(context, oldFileName) ?: return
+            if (source.absolutePath == targetTemp.absolutePath) return
+            if (!source.renameTo(targetTemp)) {
+                source.copyTo(targetTemp, overwrite = false)
+                source.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Partial migration failed", e)
+        }
     }
 
     /** Get all tracked download IDs */
@@ -359,7 +621,9 @@ object HiCineDownloadManager {
             "isTv" to (prefs.getBoolean("dl_${downloadId}_isTv", false).toString()),
             "season" to (prefs.getInt("dl_${downloadId}_season", 0).toString()),
             "episode" to (prefs.getInt("dl_${downloadId}_episode", 0).toString()),
-            "url" to (prefs.getString("dl_${downloadId}_url", "") ?: "")
+            "url" to (prefs.getString("dl_${downloadId}_url", "") ?: ""),
+            "status" to (prefs.getString("dl_${downloadId}_status", "") ?: ""),
+            "totalBytes" to (prefs.getLong("dl_${downloadId}_totalBytes", 0).toString())
         )
     }
 
@@ -382,7 +646,10 @@ object HiCineDownloadManager {
             .remove("dl_${downloadId}_season")
             .remove("dl_${downloadId}_episode")
             .remove("dl_${downloadId}_url")
+            .remove("dl_${downloadId}_status")
+            .remove("dl_${downloadId}_totalBytes")
             .apply()
+        lastPersistedTotals.remove(downloadId)
     }
 
     /** Check if any active/queued downloads exist, and stop ForegroundService if idle */
@@ -390,10 +657,7 @@ object HiCineDownloadManager {
     fun checkAndStopServiceIfIdle(context: Context) {
         try {
             val ids = getDownloadIds(context)
-            val hasActive = ids.any { id ->
-                val st = PRDownloader.getStatus(id.toInt())
-                st == com.downloader.Status.RUNNING || st == com.downloader.Status.QUEUED
-            }
+            val hasActive = ids.any { id -> deriveStatus(context, id) == STATUS_RUNNING }
             if (!hasActive) {
                 com.spytube.app.services.DownloadForegroundService.stop(context)
             }
@@ -402,11 +666,60 @@ object HiCineDownloadManager {
         }
     }
 
-    /** Try to resume the old link before doing a full network refresh */
-    fun resumeOldLink(context: Context, oldDownloadId: Long): Boolean {
+    /** Outcome of one retry attempt, owned end-to-end by [retryDownload]. */
+    sealed interface RetryResult {
+        /** The stored URL resumed under the same filename (.temp reused). */
+        data class Resumed(val newDownloadId: Long) : RetryResult
+        /** A refreshed link at the same quality restarted the download. */
+        data class Refreshed(val newDownloadId: Long) : RetryResult
+        /** No link at the original quality; nothing was silently switched. */
+        data object QualityUnavailable : RetryResult
+        /** A retry for this download is already running. */
+        data object AlreadyInFlight : RetryResult
+        data class Failed(val message: String) : RetryResult
+    }
+
+    /**
+     * Single owner for retrying a failed/paused download:
+     * 1. resume the stored URL under the SAME filename so PRDownloader
+     *    reuses the .temp partial;
+     * 2. only if that errors, refresh the source once and restart at the
+     *    SAME quality (never a silent quality switch);
+     * 3. at most one retry per download runs at a time.
+     * Callers must not refresh again after this — the result says it all.
+     */
+    @JvmStatic
+    fun retryDownload(context: Context, oldDownloadId: Long): Boolean {
+        if (!retriesInFlight.add(oldDownloadId)) {
+            Log.d(TAG, "Retry already in flight for $oldDownloadId")
+            return false
+        }
+        retryScope.launch {
+            try {
+                when (val result = retryOnce(context, oldDownloadId)) {
+                    is RetryResult.Resumed, is RetryResult.Refreshed -> Unit
+                    RetryResult.QualityUnavailable -> withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "That quality is unavailable right now. Retry later.", Toast.LENGTH_LONG).show()
+                    }
+                    RetryResult.AlreadyInFlight -> Unit
+                    is RetryResult.Failed -> withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Retry failed: ${result.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Retry failed for $oldDownloadId", e)
+                updateDownloadStatus(context, oldDownloadId, STATUS_FAILED)
+            } finally {
+                retriesInFlight.remove(oldDownloadId)
+            }
+        }
+        return true
+    }
+
+    private suspend fun retryOnce(context: Context, oldDownloadId: Long): RetryResult {
         val meta = getDownloadMeta(context, oldDownloadId)
-        val oldUrl = meta["url"]
-        val fileName = meta["file"]
+        val oldUrl = meta["url"] ?: ""
+        val fileName = meta["file"] ?: ""
         val title = meta["title"] ?: ""
         val quality = meta["quality"] ?: ""
         val size = meta["size"] ?: ""
@@ -416,16 +729,59 @@ object HiCineDownloadManager {
         val isTv = meta["isTv"].toBoolean()
         val season = meta["season"]?.toIntOrNull() ?: 0
         val episode = meta["episode"]?.toIntOrNull() ?: 0
-        
-        if (oldUrl.isNullOrBlank() || fileName.isNullOrBlank()) {
-            refreshDownloadLink(context, oldDownloadId)
-            return false // We don't have the old URL, fallback to refresh
+
+        // Bring a legacy partial into the current dir under the same name
+        // so the resume below picks its bytes up.
+        if (fileName.isNotBlank()) migratePartial(context, oldDownloadId, fileName)
+
+        if (oldUrl.isNotBlank() && fileName.isNotBlank()) {
+            val resumedId = startResumedDownload(
+                context, oldDownloadId, oldUrl, fileName, title, quality, size,
+                posterUrl, searchTitle, tmdbId, isTv, season, episode
+            )
+            if (resumedId != null) return RetryResult.Resumed(resumedId)
         }
 
-        try {
-            @Suppress("DEPRECATION")
-            val dirPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-            val downloadReq = com.downloader.PRDownloader.download(oldUrl, dirPath, fileName)
+        // Stored URL missing or unusable: one refresh, same quality only.
+        if (searchTitle.isBlank()) {
+            updateDownloadStatus(context, oldDownloadId, STATUS_FAILED)
+            return RetryResult.Failed("missing original title")
+        }
+        withContext(Dispatchers.Main) {
+            Toast.makeText(context, "Reconnecting source for $title...", Toast.LENGTH_SHORT).show()
+        }
+        val links = searchDownloadsBlocking(
+            searchTitle, tmdbId, isTv,
+            if (season > 0) season else null,
+            if (episode > 0) episode else null
+        )
+        val newLink = links.firstOrNull {
+            sanitizeQuality(it.quality).equals(sanitizeQuality(quality), ignoreCase = true)
+        }
+        if (newLink == null) {
+            updateDownloadStatus(context, oldDownloadId, STATUS_FAILED)
+            return RetryResult.QualityUnavailable
+        }
+        val newId = startDownloadBlocking(
+            context, newLink, title, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldDownloadId
+        )
+        return if (newId != null) RetryResult.Refreshed(newId)
+        else RetryResult.Failed("could not restart download")
+    }
+
+    /**
+     * Restart the stored URL under the original filename. On error the
+     * record is marked FAILED and nothing else fires — the caller
+     * ([retryOnce]) decides whether a refresh follows, exactly once.
+     */
+    private fun startResumedDownload(
+        context: Context, oldDownloadId: Long, oldUrl: String, fileName: String,
+        title: String, quality: String, size: String, posterUrl: String,
+        searchTitle: String, tmdbId: String, isTv: Boolean, season: Int, episode: Int
+    ): Long? {
+        return try {
+            val dirPath = downloadDir(context).absolutePath
+            val downloadReq = PRDownloader.download(oldUrl, dirPath, safeFileName(fileName))
                 .setHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
             if (oldUrl.contains("fuckingfast.co") || oldUrl.contains("fuckingfast.net")) {
@@ -437,106 +793,138 @@ object HiCineDownloadManager {
                 downloadReq.setHeader("Origin", "https://nxsha.space")
             }
 
-            var newId = 0
-            newId = downloadReq.build()
-                .start(object : com.downloader.OnDownloadListener {
+            var newId = -1L
+            var refreshTriggered = false
+            // Persist the replacement record before starting, so callbacks
+            // always find it (same ordering as startDownload).
+            val request = downloadReq.build()
+            newId = request.downloadId.toLong()
+            request.setOnProgressListener { progress ->
+                if (newId > 0 && progress.totalBytes > 0 && lastPersistedTotals[newId] != progress.totalBytes) {
+                    lastPersistedTotals[newId] = progress.totalBytes
+                    updateDownloadProgress(context, newId, progress.totalBytes)
+                }
+            }
+            val carriedTotalBytes = getDownloadMeta(context, oldDownloadId)["totalBytes"]?.toLongOrNull() ?: 0L
+            removeDownload(context, oldDownloadId)
+            saveDownloadInfo(context, newId, title, quality, size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldUrl)
+            if (carriedTotalBytes > 0) updateDownloadProgress(context, newId, carriedTotalBytes)
+
+            request.start(object : com.downloader.OnDownloadListener {
                     override fun onDownloadComplete() {
                         Log.d(TAG, "Download completed (resumed): $fileName")
-                        checkAndStopServiceIfIdle(context)
+                        onDownloadFinished(context, newId, fileName)
                     }
                     override fun onError(error: com.downloader.Error?) {
                         Log.e(TAG, "Download error (resumed) for $fileName: ${error?.connectionException?.message ?: "Unknown"}")
+                        if (newId > 0) updateDownloadStatus(context, newId, STATUS_FAILED)
                         checkAndStopServiceIfIdle(context)
-                        // If resuming old link failed (e.g. 403 or expired URL), automatically refresh source
-                        if (searchTitle.isNotBlank()) {
-                            Log.d(TAG, "Resumed link failed; refreshing download link for $title")
-                            refreshDownloadLink(context, newId.toLong())
+                        // The stored URL is dead (403/expired): hand off to
+                        // the single refresh path, once, under the same guard.
+                        if (!refreshTriggered && searchTitle.isNotBlank()) {
+                            refreshTriggered = true
+                            refreshAfterResumeFailure(context, newId)
                         }
                     }
                 })
-                
-            removeDownload(context, oldDownloadId)
-            saveDownloadInfo(context, newId.toLong(), title, quality, size, fileName, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldUrl)
-
-            // Keep CPU awake and foreground service active
             com.spytube.app.services.DownloadForegroundService.start(context, "$title ($quality)")
-            return true
+            newId
         } catch (e: Exception) {
             Log.e(TAG, "Failed to resume old link", e)
-            refreshDownloadLink(context, oldDownloadId)
-            return false
+            null
         }
     }
 
-    /** Refresh a failed download link by re-searching and restarting */
-    fun refreshDownloadLink(context: Context, oldDownloadId: Long) {
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+    /** One guarded refresh after a resumed URL died; same quality only. */
+    private fun refreshAfterResumeFailure(context: Context, downloadId: Long) {
+        if (!retriesInFlight.add(downloadId)) return
+        retryScope.launch {
             try {
-                val meta = getDownloadMeta(context, oldDownloadId)
-                val searchTitle = meta["searchTitle"] ?: return@launch
-                val tmdbId = meta["tmdbId"] ?: return@launch
-                val isTv = meta["isTv"]?.toBoolean() ?: false
+                val meta = getDownloadMeta(context, downloadId)
+                val searchTitle = meta["searchTitle"] ?: ""
+                val tmdbId = meta["tmdbId"] ?: ""
+                val isTv = meta["isTv"].toBoolean()
                 val season = meta["season"]?.toIntOrNull() ?: 0
                 val episode = meta["episode"]?.toIntOrNull() ?: 0
-                val targetQuality = meta["quality"] ?: return@launch
-                val title = meta["title"] ?: return@launch
+                val quality = meta["quality"] ?: ""
+                val title = meta["title"] ?: ""
                 val posterUrl = meta["poster"]
-                
-                if (searchTitle.isBlank()) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Cannot refresh: missing original title", Toast.LENGTH_SHORT).show()
-                    }
-                    return@launch
-                }
+                if (searchTitle.isBlank()) return@launch
 
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Reconnecting source for $title...", Toast.LENGTH_SHORT).show()
+                val links = searchDownloadsBlocking(
+                    searchTitle, tmdbId, isTv,
+                    if (season > 0) season else null,
+                    if (episode > 0) episode else null
+                )
+                val newLink = links.firstOrNull {
+                    sanitizeQuality(it.quality).equals(sanitizeQuality(quality), ignoreCase = true)
                 }
-                
-                // Re-fetch links
-                val links = searchDownloadsBlocking(searchTitle, tmdbId, isTv, if(season>0) season else null, if(episode>0) episode else null)
-                val newLink = links.firstOrNull { it.quality.equals(targetQuality, ignoreCase = true) }
-                    ?: links.firstOrNull { it.quality.contains(targetQuality, ignoreCase = true) }
-                    ?: links.firstOrNull()
-                
                 if (newLink != null) {
-                    // Start new download with new ID, retaining existing .temp bytes
-                    startDownloadBlocking(context, newLink, title, posterUrl, searchTitle, tmdbId, isTv, season, episode, oldDownloadId)
+                    startDownloadBlocking(context, newLink, title, posterUrl, searchTitle, tmdbId, isTv, season, episode, downloadId)
                 } else {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Download link temporarily unavailable. Please retry later.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "That quality is unavailable right now. Retry later.", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to refresh download", e)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Refresh failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                Log.e(TAG, "Refresh after resume failure failed", e)
+            } finally {
+                retriesInFlight.remove(downloadId)
             }
         }
     }
+
+    /** Kept for existing callers: now delegates to the single retry owner. */
+    fun resumeOldLink(context: Context, oldDownloadId: Long): Boolean =
+        retryDownload(context, oldDownloadId)
+
+    /** Kept for existing callers: now delegates to the single retry owner. */
+    fun refreshDownloadLink(context: Context, oldDownloadId: Long) {
+        retryDownload(context, oldDownloadId)
+    }
+    private fun completedMeta(context: Context, downloadId: Long): Map<String, String>? {
+        if (deriveStatus(context, downloadId) != STATUS_COMPLETED) return null
+        val meta = getDownloadMeta(context, downloadId)
+        val file = resolveDownloadFile(context, meta["file"] ?: "") ?: return null
+        val result = meta.toMutableMap()
+        result["downloadId"] = downloadId.toString()
+        result["localUri"] = file.toURI().toString()
+        return result
+    }
+
     // Helper to find a completed download by title
     @JvmStatic
     fun getCompletedDownloadMeta(context: Context, targetTitle: String): Map<String, String>? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val ids = getDownloadIds(context)
-        for (id in ids) {
-            val title = prefs.getString("dl_${id}_title", "")
-            if (title == targetTitle) {
-                val fileName = prefs.getString("dl_${id}_file", "")
-                if (!fileName.isNullOrEmpty()) {
-                    @Suppress("DEPRECATION")
-                    val file = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName)
-                    if (file.exists()) {
-                        val meta = getDownloadMeta(context, id).toMutableMap()
-                        meta["downloadId"] = id.toString()
-                        meta["localUri"] = file.toURI().toString()
-                        return meta
-                    }
-                }
+        for (id in getDownloadIds(context)) {
+            if (prefs.getString("dl_${id}_title", "") == targetTitle) {
+                completedMeta(context, id)?.let { return it }
             }
         }
         return null
+    }
+
+    /**
+     * Completed download for one exact item (media type + TMDB id + S/E).
+     * Falls back to the title lookup for legacy records saved without an
+     * id, so older downloads keep working.
+     */
+    @JvmStatic
+    fun getCompletedDownloadMetaById(
+        context: Context, tmdbId: String, isTv: Boolean,
+        season: Int, episode: Int, fallbackTitle: String
+    ): Map<String, String>? {
+        if (tmdbId.isNotBlank()) {
+            for (id in getDownloadIds(context)) {
+                val meta = getDownloadMeta(context, id)
+                val sameItem = (meta["tmdbId"] ?: "") == tmdbId &&
+                    meta["isTv"].toBoolean() == isTv &&
+                    (!isTv || ((meta["season"]?.toIntOrNull() ?: 0) == season &&
+                        (meta["episode"]?.toIntOrNull() ?: 0) == episode))
+                if (sameItem) completedMeta(context, id)?.let { return it }
+            }
+        }
+        return if (fallbackTitle.isNotBlank()) getCompletedDownloadMeta(context, fallbackTitle) else null
     }
 
     // Helper to completely delete a downloaded file and record from Java or Kotlin
@@ -546,12 +934,15 @@ object HiCineDownloadManager {
         val meta = getDownloadMeta(context, downloadId)
         val fileName = meta["file"] ?: ""
         if (fileName.isNotEmpty()) {
-            @Suppress("DEPRECATION")
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val file = java.io.File(dir, fileName)
-            if (file.exists()) file.delete()
-            val tempFile = java.io.File(dir, "$fileName.temp")
-            if (tempFile.exists()) tempFile.delete()
+            // Filenames are unique per item, and deletes stay inside the
+            // two download dirs — one download can never remove another's.
+            val name = safeFileName(fileName)
+            for (dir in listOf(downloadDir(context), legacyDownloadDir())) {
+                val file = File(dir, name)
+                if (file.exists()) file.delete()
+                val tempFile = File(dir, "$name.temp")
+                if (tempFile.exists()) tempFile.delete()
+            }
         }
         removeDownload(context, downloadId)
         checkAndStopServiceIfIdle(context)

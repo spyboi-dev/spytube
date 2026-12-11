@@ -105,11 +105,18 @@ object FourKHDHubClient {
                 return@withContext emptyList()
             }
 
-            fun normalize(t: String): String {
-                return t.lowercase().replace(Regex("[^a-z0-9]"), "").trim()
-            }
+            // Tokenize the ORIGINAL titles (split on non-alphanumerics before
+            // any joining): joining first would collapse every title into one
+            // token and make word overlap meaningless. Stopwords and release
+            // years carry no identity and are dropped from both sides.
+            val stopwords = setOf("the", "a", "an", "of", "and", "in", "on", "to")
+            fun tokenize(t: String): List<String> =
+                t.lowercase()
+                    .split(Regex("[^a-z0-9]+"))
+                    .filter { it.length > 1 && it !in stopwords && !it.matches(Regex("(19|20)\\d{2}")) }
 
-            val normSearch = normalize(searchTitle)
+            val searchTokens = tokenize(searchTitle)
+            val searchTokenSet = searchTokens.toSet()
             var matchUrl: String? = null
 
             // Helper to check if a search result card is TV series
@@ -119,60 +126,79 @@ object FourKHDHubClient {
                 return formats.any { it.contains("series") || it.contains("season") } || href.contains("-series-") || href.contains("-season-")
             }
 
-            // 1. Try exact normalized match matching TV format
-            for (result in results) {
-                val titleElem = result.selectFirst(".movie-card-title")
-                val title = titleElem?.text() ?: ""
-                val isResultTv = isCardTv(result)
+            fun cardTokens(result: org.jsoup.nodes.Element): List<String> =
+                tokenize(result.selectFirst(".movie-card-title")?.text() ?: "")
 
-                if (isTv == isResultTv && normalize(title) == normSearch) {
-                    matchUrl = result.attr("href")
-                    break
-                }
-            }
-
-            // 2. Try containment match matching TV format
-            if (matchUrl == null) {
+            if (searchTokens.isNotEmpty()) {
+                // 1. Exact token-sequence match with matching TV format
                 for (result in results) {
-                    val titleElem = result.selectFirst(".movie-card-title")
-                    val title = titleElem?.text() ?: ""
-                    val isResultTv = isCardTv(result)
-
-                    val normTitle = normalize(title)
-                    if (isTv == isResultTv && (normTitle.contains(normSearch) || normSearch.contains(normTitle))) {
+                    if (isTv == isCardTv(result) && cardTokens(result) == searchTokens) {
                         matchUrl = result.attr("href")
                         break
                     }
                 }
-            }
 
-            // 3. Fallback: match by word overlap score
-            if (matchUrl == null) {
-                val searchWords = normSearch.split(Regex("[^a-z0-9]+")).filter { it.length > 1 }
-                var bestCard: org.jsoup.nodes.Element? = null
-                var maxScore = 0
-                for (result in results) {
-                    val titleElem = result.selectFirst(".movie-card-title")
-                    val normTitle = normalize(titleElem?.text() ?: "")
-                    val isResultTv = isCardTv(result)
-                    val cardWords = normTitle.split(Regex("[^a-z0-9]+")).filter { it.length > 1 }
-                    var score = searchWords.count { sw -> cardWords.any { cw -> cw == sw || cw.contains(sw) || sw.contains(cw) } }
-                    if (isTv == isResultTv) score += 2
-                    val formats = result.select(".movie-card-format").map { it.text().lowercase() }
-                    if (formats.any { it.contains("2160") || it.contains("4k") }) score += 1
-                    if (score > maxScore) {
-                        maxScore = score
-                        bestCard = result
+                // 2. Token containment either way, still requiring at least
+                //    half of the search tokens to be present on the card
+                if (matchUrl == null) {
+                    for (result in results) {
+                        val tokens = cardTokens(result)
+                        if (tokens.isEmpty() || isTv != isCardTv(result)) continue
+                        val tokenSet = tokens.toSet()
+                        val overlap = searchTokenSet.count { it in tokenSet }
+                        val contained = tokenSet.containsAll(searchTokenSet) || searchTokenSet.containsAll(tokenSet)
+                        if (contained && overlap >= 1 && overlap.toDouble() / searchTokenSet.size >= 0.5) {
+                            matchUrl = result.attr("href")
+                            break
+                        }
                     }
                 }
-                if (bestCard != null && maxScore > 0) {
-                    matchUrl = bestCard.attr("href")
-                }
-            }
 
-            // 4. Fallback to first result if only 1 result returned
-            if (matchUrl == null && results.size == 1) {
-                matchUrl = results[0].attr("href")
+                // 3. Best real token overlap: >= 1 shared token AND >= 50% of
+                //    search tokens. Type match and 4K format only break ties.
+                if (matchUrl == null) {
+                    var bestCard: org.jsoup.nodes.Element? = null
+                    var bestRatio = 0.0
+                    var bestOverlap = 0
+                    var bestTypeMatch = false
+                    var bestIs4k = false
+                    for (result in results) {
+                        val tokenSet = cardTokens(result).toSet()
+                        if (tokenSet.isEmpty()) continue
+                        val overlap = searchTokenSet.count { it in tokenSet }
+                        if (overlap < 1) continue
+                        val ratio = overlap.toDouble() / searchTokenSet.size
+                        if (ratio < 0.5) continue
+                        val typeMatch = isTv == isCardTv(result)
+                        val formats = result.select(".movie-card-format").map { it.text().lowercase() }
+                        val is4k = formats.any { it.contains("2160") || it.contains("4k") }
+                        val better = when {
+                            ratio != bestRatio -> ratio > bestRatio
+                            overlap != bestOverlap -> overlap > bestOverlap
+                            typeMatch != bestTypeMatch -> typeMatch
+                            else -> is4k && !bestIs4k
+                        }
+                        if (better) {
+                            bestCard = result
+                            bestRatio = ratio
+                            bestOverlap = overlap
+                            bestTypeMatch = typeMatch
+                            bestIs4k = is4k
+                        }
+                    }
+                    if (bestCard != null) {
+                        matchUrl = bestCard.attr("href")
+                    }
+                }
+
+                // 4. Single result: accept only under the same overlap rule
+                if (matchUrl == null && results.size == 1) {
+                    val tokenSet = cardTokens(results[0]).toSet()
+                    val overlap = searchTokenSet.count { it in tokenSet }
+                    if (overlap >= 1 && overlap.toDouble() / searchTokenSet.size >= 0.5) {
+                        matchUrl = results[0].attr("href")
+                    }
+                }
             }
 
             if (matchUrl == null) {

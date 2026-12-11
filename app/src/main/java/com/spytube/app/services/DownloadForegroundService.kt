@@ -46,10 +46,10 @@ class DownloadForegroundService : Service() {
 
         fun stop(context: Context) {
             try {
-                val intent = Intent(context, DownloadForegroundService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                context.startService(intent)
+                // stopService, never startService: starting a service from
+                // the background throws on Android 12+, stopping never does.
+                val intent = Intent(context, DownloadForegroundService::class.java)
+                context.stopService(intent)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to stop DownloadForegroundService", e)
             }
@@ -63,22 +63,28 @@ class DownloadForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        acquireWakeLock()
-        isRunning = true
+        // No WakeLock here: it is acquired only for a real start below,
+        // so a stray restart can never hold the CPU awake.
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        // Null intent means the system restarted us with nothing to do:
+        // stop immediately instead of re-acquiring the WakeLock.
+        if (intent == null || intent.action == ACTION_STOP) {
             stopForegroundService()
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading media..."
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Downloading media..."
         val notification = buildNotification(title)
         startForeground(NOTIFICATION_ID, notification)
         acquireWakeLock()
+        isRunning = true
 
-        return START_STICKY
+        // NOT_STICKY: if the process dies, downloads are re-driven by the
+        // app (PRDownloader state + persisted records), not by a blind
+        // service restart holding a 4h WakeLock.
+        return START_NOT_STICKY
     }
 
     private fun acquireWakeLock() {

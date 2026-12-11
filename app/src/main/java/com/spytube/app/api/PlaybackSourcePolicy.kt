@@ -116,7 +116,9 @@ object PlaybackSourcePolicy {
 
     fun extractSizeToken(label: String): String? {
         val m = SIZE_REGEX.find(label) ?: return null
-        return m.groupValues[0].uppercase(Locale.ROOT).replace(Regex("""\s+"""), " ").trim()
+        // Strip all whitespace so "21.55 GB" and "21.55GB" compare equal
+        // wherever size tokens are matched against each other.
+        return m.groupValues[0].uppercase(Locale.ROOT).replace(Regex("""\s+"""), "")
     }
 
     fun isRemuxSource(source: NxShaExtractor.StreamSource): Boolean {

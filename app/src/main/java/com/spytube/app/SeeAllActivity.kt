@@ -2,14 +2,11 @@ package com.spytube.app
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -28,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +39,8 @@ import com.spytube.app.ui.theme.SpyTubeRadius
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.SpyTubeTheme
 import com.spytube.app.ui.theme.SystemUiHelper
+import com.spytube.app.ui.theme.focusRing
+import com.spytube.app.ui.theme.pressableScale
 import com.spytube.app.ui.theme.tabularNums
 
 class SeeAllActivity : ComponentActivity() {
@@ -95,7 +96,7 @@ fun SeeAllScreen(
     val colors = LocalSpyTubeColors.current
     val isTop10 = title.contains("Top 10")
     val isContinue = title.contains("Continue Watching") || title.contains("History")
-    var displayedItems by remember(items) { mutableStateOf(items) }
+    var displayedItems by remember(items) { mutableStateOf(items.distinctBy { it.mediaKey }) }
 
     Scaffold(
         topBar = {
@@ -134,13 +135,48 @@ fun SeeAllScreen(
             .fillMaxSize()
             .background(colors.bgGradient)
     ) { padding ->
+        if (displayedItems.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(SpyTubeSpacing.xxl),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Nothing here yet",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+                    Text(
+                        text = "Titles you add will show up here.",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
+                    Button(
+                        onClick = onBack,
+                        modifier = Modifier.heightIn(min = SpyTubeSpacing.MinTouchTarget),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accentRed,
+                            contentColor = colors.onAccent
+                        )
+                    ) {
+                        Text(text = "Go back", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            return@Scaffold
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(bottom = 100.dp)
+            contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            itemsIndexed(displayedItems, key = { idx, item -> "${item.id}_$idx" }) { index, item ->
+            itemsIndexed(displayedItems, key = { _, item -> item.id }) { index, item ->
                 if (isTop10) {
                     Top10ListRow(
                         item = item,
@@ -152,9 +188,8 @@ fun SeeAllScreen(
                         item = item,
                         onClick = { onItemClick(item) },
                         onRemove = {
-                            WatchHistoryManager.removeFromHistory(context, item.id)
-                            displayedItems = displayedItems.filterNot { it.id == item.id }
-                            Toast.makeText(context, "Removed from Continue Watching", Toast.LENGTH_SHORT).show()
+                            WatchHistoryManager.removeFromHistory(context, item)
+                            displayedItems = displayedItems.filterNot { it.mediaKey == item.mediaKey }
                         }
                     )
                 } else {
@@ -186,12 +221,20 @@ fun Top10ListRow(
     val posterPath = item.posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
     var imageFailed by remember(posterPath) { mutableStateOf(false) }
 
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowTitle = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Number $rank: $rowTitle, " +
+                    if (item.isTv) "TV Series" else "Movie"
+            }
+            .focusRing(SpyTubeRadius.sm)
+            .pressableScale(rowInteraction, targetScale = 0.98f)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = LocalIndication.current,
+                interactionSource = rowInteraction,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
@@ -215,14 +258,13 @@ fun Top10ListRow(
                 .width(60.dp)
                 .aspectRatio(2f / 3f)
                 .clip(SpyTubeRadius.sm)
-                .background(colors.cardBgAlt)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.sm),
+                .background(colors.cardBgAlt),
             contentAlignment = Alignment.Center
         ) {
             if (posterPath != null && !imageFailed) {
                 AsyncImage(
                     model = posterPath,
-                    contentDescription = item.displayTitle,
+                    contentDescription = null,
                     onError = { imageFailed = true },
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -267,62 +309,74 @@ fun ContinueWatchingListRow(
     val backdropPath = item.backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }
         ?: item.posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
     var imageFailed by remember(backdropPath) { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowTitle = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = onClick
-            )
             .padding(horizontal = SpyTubeSpacing.lg, vertical = SpyTubeSpacing.md),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .width(136.dp)
-                .aspectRatio(16f / 9f)
-                .clip(SpyTubeRadius.sm)
-                .background(colors.cardBgAlt)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.sm),
-            contentAlignment = Alignment.Center
+                .weight(1f)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "$rowTitle, continue watching"
+                }
+                .focusRing(SpyTubeRadius.sm)
+                .pressableScale(rowInteraction, targetScale = 0.98f)
+                .clickable(
+                    interactionSource = rowInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick
+                ),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (backdropPath != null && !imageFailed) {
-                AsyncImage(
-                    model = backdropPath,
-                    contentDescription = item.displayTitle,
-                    onError = { imageFailed = true },
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+            Box(
+                modifier = Modifier
+                    .width(136.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(SpyTubeRadius.sm)
+                    .background(colors.cardBgAlt),
+                contentAlignment = Alignment.Center
+            ) {
+                if (backdropPath != null && !imageFailed) {
+                    AsyncImage(
+                        model = backdropPath,
+                        contentDescription = null,
+                        onError = { imageFailed = true },
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(SpyTubeSpacing.lg))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = rowTitle,
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Movie,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(24.dp)
+                Spacer(modifier = Modifier.height(SpyTubeSpacing.xs))
+                Text(
+                    text = "Continue Watching",
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
-        }
-
-        Spacer(modifier = Modifier.width(SpyTubeSpacing.lg))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled",
-                color = colors.textPrimary,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(SpyTubeSpacing.xs))
-            Text(
-                text = "Continue Watching",
-                color = colors.textMuted,
-                style = MaterialTheme.typography.bodyMedium
-            )
         }
 
         IconButton(
@@ -349,12 +403,23 @@ fun GenericLandscapeListRow(
         ?: item.posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
     var imageFailed by remember(backdropPath) { mutableStateOf(false) }
 
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowTitle = item.displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
+    val rowDescription = buildString {
+        append(rowTitle)
+        append(if (item.isTv) ", TV Series" else ", Movie")
+        item.year?.takeIf { it != "N/A" && it.isNotBlank() }?.let { append(", $it") }
+        if (item.voteAverage > 0.0) append(", rated ${item.rating}")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = rowDescription }
+            .focusRing(SpyTubeRadius.sm)
+            .pressableScale(rowInteraction, targetScale = 0.98f)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = LocalIndication.current,
+                interactionSource = rowInteraction,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
@@ -366,14 +431,13 @@ fun GenericLandscapeListRow(
                 .width(136.dp)
                 .aspectRatio(16f / 9f)
                 .clip(SpyTubeRadius.sm)
-                .background(colors.cardBgAlt)
-                .border(0.5.dp, colors.cardBorder, SpyTubeRadius.sm),
+                .background(colors.cardBgAlt),
             contentAlignment = Alignment.Center
         ) {
             if (backdropPath != null && !imageFailed) {
                 AsyncImage(
                     model = backdropPath,
-                    contentDescription = item.displayTitle,
+                    contentDescription = null,
                     onError = { imageFailed = true },
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop

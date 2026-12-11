@@ -2,10 +2,13 @@ package com.spytube.app.api;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.Cache;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -14,27 +17,49 @@ import okhttp3.logging.HttpLoggingInterceptor;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 
-import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.List;
-
-import okhttp3.Dns;
-import okhttp3.HttpUrl;
-import okhttp3.dnsoverhttps.DnsOverHttps;
-
 public class ApiClient {
     private static final String TMDB_BASE_URL = "https://api.themoviedb.org/3/";
     private static final String PREFS_NAME = "SPYTubePrefs";
     private static final String KEY_API_KEY = "tmdb_api_key";
-    
+    private static final long HTTP_CACHE_BYTES = 10L * 1024L * 1024L; // 10 MB
+
     private static final String DEFAULT_API_KEY = "5a4235e50596bd715288dd2ccecc5082";
     private static Retrofit tmdbRetrofit = null;
     private static String cachedApiKey = null;
-    
+    private static volatile Context appContext = null;
+
     public static final String TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/";
 
+    /** Stores the application context used for the HTTP cache and debug detection. */
+    public static void init(Context context) {
+        if (context != null) {
+            appContext = context.getApplicationContext();
+        }
+    }
+
+    private static Context resolveContext(Context context) {
+        if (context != null) {
+            appContext = context.getApplicationContext();
+            return appContext;
+        }
+        return appContext;
+    }
+
+    /**
+     * True only for debuggable (debug) builds. BuildConfig generation is not
+     * enabled in this module, so the ApplicationInfo flag is the source of
+     * truth; with no context known we assume release (logging stays off).
+     */
+    private static boolean isDebuggableBuild() {
+        Context ctx = appContext;
+        if (ctx == null) return false;
+        return (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
     public static void saveApiKey(Context context, String apiKey) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Context ctx = resolveContext(context);
+        if (ctx == null) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().putString(KEY_API_KEY, apiKey).apply();
         cachedApiKey = apiKey;
         tmdbRetrofit = null;
@@ -53,43 +78,38 @@ public class ApiClient {
         return true;
     }
 
-    
-    private static Dns buildDoh() {
-        try {
-            OkHttpClient bootstrapClient = new OkHttpClient.Builder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(5, TimeUnit.SECONDS)
-                    .build();
-
-            return new DnsOverHttps.Builder()
-                    .client(bootstrapClient)
-                    .url(HttpUrl.get("https://1.1.1.1/dns-query"))
-                    .bootstrapDnsHosts(
-                            InetAddress.getByName("1.1.1.1"),
-                            InetAddress.getByName("1.0.0.1"),
-                            InetAddress.getByName("8.8.8.8")
-                    )
-                    .build();
-        } catch (UnknownHostException e) {
-            return Dns.SYSTEM;
-        }
-    }
-
     public static Retrofit getTmdbClient() {
         if (tmdbRetrofit == null) {
-            HttpLoggingInterceptor logging = new HttpLoggingInterceptor();
-            logging.setLevel(HttpLoggingInterceptor.Level.BASIC);
+            synchronized (ApiClient.class) {
+                if (tmdbRetrofit == null) {
+                    // BASIC logging prints request lines, and TMDB keys ride in
+                    // the query string: debug builds only, never release.
+                    HttpLoggingInterceptor logging = new HttpLoggingInterceptor();
+                    logging.setLevel(isDebuggableBuild()
+                            ? HttpLoggingInterceptor.Level.BASIC
+                            : HttpLoggingInterceptor.Level.NONE);
 
-            OkHttpClient client = DohTunnel.INSTANCE.getClient().newBuilder()
-                    .addInterceptor(new RetryInterceptor(3))
-                    .addInterceptor(logging)
-                    .build();
+                    OkHttpClient.Builder builder = DohTunnel.INSTANCE.getClient().newBuilder()
+                            .addInterceptor(new RetryInterceptor(3))
+                            .addInterceptor(logging);
 
-            tmdbRetrofit = new Retrofit.Builder()
-                    .baseUrl(TMDB_BASE_URL)
-                    .client(client)
-                    .addConverterFactory(GsonConverterFactory.create())
-                    .build();
+                    Context ctx = appContext;
+                    if (ctx != null) {
+                        try {
+                            File cacheDir = new File(ctx.getCacheDir(), "http_cache");
+                            builder.cache(new Cache(cacheDir, HTTP_CACHE_BYTES));
+                        } catch (Exception ignored) {
+                            // Cache is an optimization; never fail client creation for it.
+                        }
+                    }
+
+                    tmdbRetrofit = new Retrofit.Builder()
+                            .baseUrl(TMDB_BASE_URL)
+                            .client(builder.build())
+                            .addConverterFactory(GsonConverterFactory.create())
+                            .build();
+                }
+            }
         }
         return tmdbRetrofit;
     }

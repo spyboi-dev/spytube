@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,6 +76,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -83,6 +87,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kyant.backdrop.Backdrop
 import com.spytube.app.ui.theme.NetflixRed
+import com.spytube.app.ui.theme.SpyTubeMotion
+import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.focusRing
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.cos
@@ -132,6 +139,8 @@ object GlassFloatingNavSpec {
 
 private val InactiveInkColor = Color(0xFFF4F7FF).copy(alpha = 0.90f)
 private val ActiveInkColor = NetflixRed
+// Red label text needs AA on dark: #E50914 is 4.23:1, #FF5252 is 5.94:1
+private val ActiveLabelColor = Color(0xFFFF5252)
 private val FloatingBarShape = RoundedCornerShape(GlassFloatingNavSpec.BarCornerRadiusDp.dp)
 private val ActiveCapsuleShape = RoundedCornerShape(GlassFloatingNavSpec.ActivePillCornerRadiusDp.dp)
 
@@ -232,7 +241,7 @@ private fun AppleLiquidGlassBar(
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val gyroAngle = LocalGyroAngle.current
+    val gyroAngleState = LocalGyroAngle.current
 
     val bleedDp = GlassFloatingNavSpec.DropletBleedDp.dp
     val totalHeightDp = (GlassFloatingNavSpec.BarHeightDp + GlassFloatingNavSpec.DropletBleedDp * 2).dp
@@ -299,9 +308,11 @@ private fun AppleLiquidGlassBar(
     )
 
     // Light vector biased toward top-left overhead key light while gently tracking gyro tilt
-    val keyLightAngleDeg = remember(gyroAngle) {
-        val tiltRad = Math.toRadians(gyroAngle.toDouble())
-        (-102.0 + cos(tiltRad) * 26.0 + sin(tiltRad) * 10.0).toFloat()
+    val keyLightAngleDeg by remember {
+        derivedStateOf {
+            val tiltRad = Math.toRadians(gyroAngleState.value.toDouble())
+            (-102.0 + cos(tiltRad) * 26.0 + sin(tiltRad) * 10.0).toFloat()
+        }
     }
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
@@ -500,10 +511,14 @@ private fun AppleLiquidGlassBar(
             Box(
                 modifier = Modifier
                     .size(width = GlassFloatingNavSpec.SearchOrbSizeDp.dp, height = totalHeightDp)
+                    .semantics(mergeDescendants = true) {}
+                    .focusRing(CircleShape)
                     .clip(CircleShape)
-                    .clickable(
+                    .selectable(
+                        selected = searchItem.isSelected,
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        indication = null,
+                        role = Role.Tab
                     ) {
                         if (!searchItem.isSelected) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -585,9 +600,13 @@ private fun ComposeFallbackGlassBar(
                 )
                 .clip(CircleShape)
                 .border(0.9.dp, FallbackRimBrush, CircleShape)
-                .clickable(
+                .semantics(mergeDescendants = true) {}
+                .focusRing(CircleShape)
+                .selectable(
+                    selected = searchItem.isSelected,
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = null
+                    indication = null,
+                    role = Role.Tab
                 ) { searchItem.onClick() },
             contentAlignment = Alignment.Center
         ) {
@@ -615,12 +634,21 @@ private fun FloatingGlassTabItem(
     var isPressed by remember { mutableStateOf(false) }
 
     val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = SpyTubeMotion.CardPressSpring,
         label = "nav_item_press_scale"
+    )
+
+    val labelColor by animateColorAsState(
+        targetValue = if (templateMode) {
+            Color.White
+        } else if (isSelected) {
+            ActiveLabelColor
+        } else {
+            InactiveInkColor
+        },
+        animationSpec = tween(180),
+        label = "nav_item_label_color"
     )
 
     val tintColor by animateColorAsState(
@@ -642,6 +670,7 @@ private fun FloatingGlassTabItem(
         modifier = modifier
             .fillMaxHeight()
             .pressableNavTarget(
+                title = item.title,
                 isSelected = isSelected,
                 onPressChanged = { pressed ->
                     isPressed = pressed
@@ -684,10 +713,10 @@ private fun FloatingGlassTabItem(
             Text(
                 text = item.title,
                 style = TextStyle(
-                    color = tintColor,
-                    fontSize = 10.5.sp,
+                    color = labelColor,
+                    fontSize = 11.sp,
                     fontWeight = if (templateMode || isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 12.sp,
+                    lineHeight = 14.sp,
                     shadow = if (templateMode) null else Shadow(
                         color = Color.Black.copy(alpha = 0.65f),
                         offset = Offset(0f, 1.5f),
@@ -705,6 +734,7 @@ private fun FloatingGlassTabItem(
 
 @Composable
 private fun Modifier.pressableNavTarget(
+    title: String,
     isSelected: Boolean,
     onPressChanged: (Boolean) -> Unit,
     onClick: () -> Unit
@@ -712,6 +742,8 @@ private fun Modifier.pressableNavTarget(
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     return this
+        .semantics(mergeDescendants = true) {}
+        .focusRing(SpyTubeRadius.pill)
         .pointerInput(Unit) {
             while (true) {
                 awaitPointerEventScope {
@@ -722,9 +754,11 @@ private fun Modifier.pressableNavTarget(
                 }
             }
         }
-        .clickable(
+        .selectable(
+            selected = isSelected,
             interactionSource = interactionSource,
-            indication = null
+            indication = null,
+            role = Role.Tab
         ) {
             if (!isSelected) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
