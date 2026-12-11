@@ -483,6 +483,10 @@ export async function renderDetail(container, params) {
         const qp = new URLSearchParams({ tmdbId: String(id), type: isTv ? 'tv' : 'movie', title: title, lang: 'hi' });
         if (isTv) { qp.set('season', String(currentSeason)); qp.set('episode', String(currentEpisode)); }
         const key = qp.toString();
+        // Warm the streams cache so pressing Play skips the cold scrape
+        window.__spytubeStreamsPrefetch = window.__spytubeStreamsPrefetch || {};
+        window.__spytubeStreamsPrefetch[key] = window.__spytubeStreamsPrefetch[key] ||
+          fetch(`/api/streams?${key}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
         window.__spytubeDownloadsCache = window.__spytubeDownloadsCache || {};
         let links = window.__spytubeDownloadsCache[key];
         if (!Array.isArray(links) || !links.length) {

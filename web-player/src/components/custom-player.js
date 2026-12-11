@@ -1762,10 +1762,10 @@ export function createCustomPlayer({
 
     const timeoutMs = isHls ? 9000 : 25000;
     streamLoadTimeout = setTimeout(() => {
-      if (isIOS && video.readyState === 0 && !video.error) {
-        setLoadingState(false, '');
-        overlay.classList.remove('hidden');
-        playerEl.classList.remove('controls-hidden');
+      if (isIOS && video.readyState === 0 && !video.error && !source.__iosRetried) {
+        source.__iosRetried = true;
+        setLoadingState(true, 'Still loading...');
+        streamLoadTimeout = setTimeout(() => onPlaybackFail('Connection timeout (iOS extra wait)'), 15000);
         return;
       }
       onPlaybackFail(`Connection timeout (${timeoutMs / 1000}s)`);
@@ -2122,13 +2122,21 @@ export function createCustomPlayer({
       // If all direct/4K candidates have been attempted: DO NOT SHOW ERROR DIALOG. Loop & retry!
       directRetryLoopCount++;
       triedDirectUrls.clear();
+      if (directRetryLoopCount > 4) {
+        extractGaveUp = true;
+        setLoadingState(false, '');
+        playBtn.style.display = 'none';
+        if (noSourceEl) noSourceEl.style.display = 'flex';
+        showControls();
+        return;
+      }
       const retryLabel = is4kSelected
         ? `Reconnecting 4K stream (attempt #${directRetryLoopCount})...`
         : `Reconnecting full-quality stream (attempt #${directRetryLoopCount})...`;
       setLoadingState(true, retryLabel);
       setTimeout(() => {
         tryNextSource();
-      }, 1500);
+      }, 1500 * Math.min(directRetryLoopCount, 4));
       return;
     }
 
@@ -2140,6 +2148,14 @@ export function createCustomPlayer({
       // Loop over all sources continuously instead of showing error dialog
       generalRetryLoopCount++;
       currentSourceIndex = 0;
+      if (generalRetryLoopCount > 3) {
+        extractGaveUp = true;
+        setLoadingState(false, '');
+        playBtn.style.display = 'none';
+        if (noSourceEl) noSourceEl.style.display = 'flex';
+        showControls();
+        return;
+      }
       setLoadingState(true, `Reconnecting to stream (attempt #${generalRetryLoopCount})...`);
       setTimeout(() => {
         if (allSources.length > 0) {
@@ -2147,7 +2163,7 @@ export function createCustomPlayer({
         } else {
           extractAndPlay();
         }
-      }, 1500);
+      }, 1500 * Math.min(generalRetryLoopCount, 4));
     }
   }
 
@@ -2157,6 +2173,8 @@ export function createCustomPlayer({
     errorWrap.style.display = 'none';
     if (noSourceEl) noSourceEl.style.display = 'none';
     extractGaveUp = false;
+    directRetryLoopCount = 0;
+    generalRetryLoopCount = 0;
 
     try {
       const params = new URLSearchParams({
@@ -2196,8 +2214,12 @@ export function createCustomPlayer({
         }
       }).catch(() => {});
 
-      const res = await fetch(`/api/streams?${cacheKey}`);
-      const data = res.ok ? await res.json() : { sources: [], subtitles: [] };
+      const prefetched = (window.__spytubeStreamsPrefetch && window.__spytubeStreamsPrefetch[cacheKey])
+        ? await window.__spytubeStreamsPrefetch[cacheKey].catch(() => null)
+        : null;
+      const data = prefetched || await fetch(`/api/streams?${cacheKey}`)
+        .then(x => x.ok ? x.json() : { sources: [], subtitles: [] })
+        .catch(() => ({ sources: [], subtitles: [] }));
 
       const priorCustomSources = preferDirectStreams ? allSources.slice() : [];
       allSources = data.sources || [];
