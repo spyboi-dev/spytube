@@ -61,6 +61,12 @@ export async function onRequest(context) {
                         VALUES (?, 1)
                         ON CONFLICT(release_tag) DO UPDATE SET count = count + 1
                     `).bind(tagName).run();
+                    // Keep the landing page counter row in step once the counters
+                    // migration has run, so /api/stats never has to sum the table.
+                    const flag = await db.prepare("SELECT value FROM stats WHERE key = 'schema_version'").first();
+                    if (flag && Number(flag.value) >= 2) {
+                        await db.prepare("UPDATE stats SET value = value + 1 WHERE key = 'downloads_total'").run();
+                    }
                 } catch (e) {
                     console.error("Stats logging failed", e);
                 }
@@ -84,10 +90,20 @@ export async function onRequest(context) {
             });
             const assetRes = await env.ASSETS.fetch(assetReq);
             if (assetRes.ok || assetRes.status === 206) {
-                return new Response(request.method === "HEAD" ? null : assetRes.body, {
-                    status: assetRes.status,
-                    headers: buildApkHeaders(assetRes.headers)
-                });
+                // Pages answers a missing file with the app shell (index.html), so a
+                // 200 here does not prove the APK exists. Only serve it when it looks
+                // like the APK, otherwise fall through to the GitLab package below.
+                const assetType = (assetRes.headers.get("content-type") || "").toLowerCase();
+                const assetLength = Number(assetRes.headers.get("content-length") || 0);
+                const looksLikeApk = assetType.includes("android.package-archive") || assetLength > 1024 * 1024;
+                if (looksLikeApk) {
+                    return new Response(request.method === "HEAD" ? null : assetRes.body, {
+                        status: assetRes.status,
+                        headers: buildApkHeaders(assetRes.headers)
+                    });
+                }
+                console.warn("Static APK asset missing or not an APK, streaming upstream instead", assetType, assetLength);
+                if (assetRes.body) await assetRes.body.cancel().catch(() => {});
             }
         } catch (e) {
             console.warn("Static APK asset fetch failed, streaming upstream", e);
