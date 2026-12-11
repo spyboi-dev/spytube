@@ -80,9 +80,9 @@ class AppleLiquidGlassSurfaceView(
 
     companion object {
         private const val TAG = "AppleLiquidGlass"
-        private const val CAPTURE_SCALE = 0.55f
+        private const val CAPTURE_SCALE = 0.45f
         private const val CAPTURE_MARGIN_DP = 28f
-        private const val CAPTURE_INTERVAL_MS = 28L
+        private const val CAPTURE_INTERVAL_MS = 50L
     }
 
     private val density = context.resources.displayMetrics.density

@@ -2838,7 +2838,7 @@ fun NetflixPlayerScreen(
                     // Bottom action bar: equal slots so no label can wrap
                     // or squeeze out on narrow landscape widths.
                     val barWidthDp = LocalConfiguration.current.screenWidthDp
-                    val compactLabels = barWidthDp < 640
+                    val compactLabels = barWidthDp < 760
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -2863,7 +2863,7 @@ fun NetflixPlayerScreen(
 
                         BottomAction(
                             icon = Icons.Default.Speed,
-                            label = if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
+                            label = if (compactLabels) "Speed" else if (speed == 1f) "Speed (1x)" else "Speed (${speed}x)",
                             isActive = sheet == SheetType.Speed,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -2890,7 +2890,7 @@ fun NetflixPlayerScreen(
                         if (isTv) {
                             BottomAction(
                                 icon = Icons.Default.Layers,
-                                label = "Episodes",
+                                label = if (compactLabels) "Eps" else "Episodes",
                                 isActive = sheet == SheetType.Episodes,
                                 modifier = Modifier.weight(1f),
                                 onClick = {

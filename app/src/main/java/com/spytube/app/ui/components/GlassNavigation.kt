@@ -80,6 +80,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -100,6 +102,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ── Data & Design Spec (Apple iOS 26 Liquid Glass Capsule + Detached Search Orb) ──
+
+private class GlassViewHolder {
+    var view: AppleLiquidGlassSurfaceView? = null
+}
 
 data class NavItem(
     val title: String,
@@ -319,20 +325,22 @@ private fun AppleLiquidGlassBar(
     }
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
-    var glassSurfaceView by remember { mutableStateOf<AppleLiquidGlassSurfaceView?>(null) }
+    val glassViewHolder = remember { GlassViewHolder() }
     var tabsBitmapUploaded by remember { mutableStateOf(false) }
     val overlayGraphicsLayer = rememberGraphicsLayer()
     var overlayCaptureVersion by remember { mutableIntStateOf(0) }
+    val sizeScope = rememberCoroutineScope()
+    var sizeChangeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(selectedMainIndex, isSearchSelected) {
         overlayCaptureVersion++
     }
 
     // Capture crisp white template of all icons + labels once per layout resize; GL handles ink tint + refraction cleanly
-    LaunchedEffect(rowSize, mainItems.size, overlayCaptureVersion, glassSurfaceView) {
+    LaunchedEffect(rowSize, mainItems.size, overlayCaptureVersion) {
         if (rowSize.width <= 0 || rowSize.height <= 0) return@LaunchedEffect
         withFrameNanos { }
-        val targetViewSurface = glassSurfaceView ?: return@LaunchedEffect
+        val targetViewSurface = glassViewHolder.view ?: return@LaunchedEffect
         runCatching {
             val bmp = overlayGraphicsLayer.toImageBitmap().asAndroidBitmap()
             if (bmp.width > 0 && bmp.height > 0) {
@@ -344,8 +352,8 @@ private fun AppleLiquidGlassBar(
 
     DisposableEffect(Unit) {
         onDispose {
-            glassSurfaceView?.release()
-            glassSurfaceView = null
+            glassViewHolder.view?.release()
+            glassViewHolder.view = null
         }
     }
 
@@ -385,9 +393,15 @@ private fun AppleLiquidGlassBar(
             .height(totalHeightDp)
             .onSizeChanged { newSize ->
                 if (newSize != rowSize) {
-                    rowSize = newSize
-                    tabsBitmapUploaded = false
-                    overlayCaptureVersion++
+                    sizeChangeJob?.cancel()
+                    sizeChangeJob = sizeScope.launch {
+                        withFrameNanos { }
+                        if (newSize != rowSize) {
+                            rowSize = newSize
+                            tabsBitmapUploaded = false
+                            overlayCaptureVersion++
+                        }
+                    }
                 }
             }
             .drawBehind {
@@ -419,13 +433,13 @@ private fun AppleLiquidGlassBar(
         AndroidView(
             factory = { ctx ->
                 AppleLiquidGlassSurfaceView(ctx).apply {
-                    glassSurfaceView = this
+                    glassViewHolder.view = this
                     setTargetView(targetView)
                     updateParams(currentParams)
                 }
             },
             update = { view ->
-                glassSurfaceView = view
+                glassViewHolder.view = view
                 view.setTargetView(targetView)
                 view.setRenderingPaused(isHidden)
                 view.visibility = if (isHidden) View.INVISIBLE else View.VISIBLE
