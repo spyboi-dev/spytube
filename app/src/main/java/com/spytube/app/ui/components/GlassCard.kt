@@ -517,7 +517,8 @@ private fun PosterContextMenu(
     androidx.compose.material3.DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = colors.glassSurface.copy(alpha = 0.97f),
+        // Fully opaque: a translucent tint lets hero dots and titles bleed through.
+        containerColor = colors.cardBgAlt,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
     ) {
         androidx.compose.material3.DropdownMenuItem(
@@ -532,6 +533,11 @@ private fun PosterContextMenu(
                 intent.putExtra("media", mediaItem)
                 context.startActivity(intent)
             }
+        )
+        androidx.compose.material3.HorizontalDivider(
+            color = colors.textPrimary.copy(alpha = 0.08f),
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 16.dp)
         )
         androidx.compose.material3.DropdownMenuItem(
             text = {
@@ -551,6 +557,11 @@ private fun PosterContextMenu(
                 FavoritesManager.toggleFavorite(context, mediaItem)
                 onDismiss()
             }
+        )
+        androidx.compose.material3.HorizontalDivider(
+            color = colors.textPrimary.copy(alpha = 0.08f),
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 16.dp)
         )
         androidx.compose.material3.DropdownMenuItem(
             text = { Text("Details", color = colors.textPrimary) },

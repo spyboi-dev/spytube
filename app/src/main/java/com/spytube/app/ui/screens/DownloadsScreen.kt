@@ -152,15 +152,10 @@ fun DownloadsScreen() {
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
+                    // iOS ContentUnavailableView shape: symbol, title, line. No card.
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .padding(horizontal = SpyTubeSpacing.xxl)
-                            .clip(SpyTubeRadius.xl)
-                            .background(colors.glassSurface)
-                            .border(0.8.dp, colors.textPrimary.copy(alpha = 0.16f), SpyTubeRadius.xl)
-                            .refractiveEdge(cornerRadius = 24.dp, peakAlpha = 0.5f)
-                            .padding(horizontal = 32.dp, vertical = 40.dp)
+                        modifier = Modifier.padding(horizontal = SpyTubeSpacing.xxl)
                     ) {
                         Box(
                             modifier = Modifier

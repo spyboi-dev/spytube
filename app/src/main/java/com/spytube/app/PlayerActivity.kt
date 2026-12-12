@@ -2719,7 +2719,7 @@ fun NetflixPlayerScreen(
                             )
                         )
                         .navigationBarsPadding()
-                        .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 10.dp)
+                        .padding(start = 40.dp, end = 40.dp, top = 2.dp, bottom = 18.dp)
                 ) {
                     // Scrub bar row matching reference image: [ Sleek Progress Bar ]  [ 1:36:54 ]
                     var isScrubbing by remember { mutableStateOf(false) }
@@ -2797,17 +2797,20 @@ fun NetflixPlayerScreen(
                                 val y = size.height / 2
                                 val barHeight = 3.dp.toPx()
                                 val thumbRadius = if (isScrubbing) 8.dp.toPx() else 6.5.dp.toPx()
+                                val trackStart = thumbRadius
+                                val trackEnd = size.width - thumbRadius
+                                val trackWidth = (trackEnd - trackStart).coerceAtLeast(0f)
 
                                 drawLine(
                                     color = Color.White.copy(0.35f),
-                                    start = androidx.compose.ui.geometry.Offset(0f, y),
-                                    end = androidx.compose.ui.geometry.Offset(size.width, y),
+                                    start = androidx.compose.ui.geometry.Offset(trackStart, y),
+                                    end = androidx.compose.ui.geometry.Offset(trackEnd, y),
                                     strokeWidth = barHeight,
                                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                                 )
 
                                 // Buffered segment (white, under the played red)
-                                val bufferedX = (size.width * bufferedFraction).coerceIn(0f, size.width)
+                                val bufferedX = trackStart + trackWidth * bufferedFraction
                                 if (bufferedX > 0f) {
                                     drawLine(
                                         color = Color.White.copy(0.35f),
@@ -2819,7 +2822,7 @@ fun NetflixPlayerScreen(
                                 }
 
                                 // Played red line
-                                val progressX = (size.width * progressFraction).coerceIn(0f, size.width)
+                                val progressX = trackStart + trackWidth * progressFraction
                                 if (progressX > 0f) {
                                     drawLine(
                                         color = Color(0xFFE50914),
@@ -2875,7 +2878,7 @@ fun NetflixPlayerScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(1.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     // Netflix Reference Bottom Action Bar: Centered in the middle horizontally
                     Row(

@@ -242,7 +242,7 @@ val LightExtendedColors = SpyTubeExtendedColors(
 // iOS hierarchy at Android sizes: same ranking and tracking as HIG, sized
 // for Android densities and the full range of screen widths.
 val SpyTubeTypography = Typography(
-    displayLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 36.sp, letterSpacing = (-0.6).sp),
+    displayLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 32.sp, letterSpacing = (-0.6).sp),
     headlineLarge = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 31.sp, letterSpacing = (-0.5).sp),
     headlineMedium = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 26.sp, letterSpacing = (-0.4).sp),
     titleLarge = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, lineHeight = 24.sp, letterSpacing = (-0.3).sp),

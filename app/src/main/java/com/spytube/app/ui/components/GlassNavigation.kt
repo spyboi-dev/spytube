@@ -232,8 +232,12 @@ fun GlassBottomNavigation(
 
         // Software renderers (emulators, SwiftShader) cannot carry backdrop
         // refraction at frame rate; the Compose fallback keeps the same
-        // material language at a fraction of the draw cost.
-        if (!isSoftwareRenderer()) {
+        // material language at a fraction of the draw cost. Debug builds
+        // always take the real bar so tester emulators exercise the same
+        // minimize/droplet code the device runs.
+        val debuggable = (androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags and
+            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isSoftwareRenderer() || debuggable) {
             IosLiquidGlassBar(
                 backdrop = backdrop,
                 mainItems = mainItems,
@@ -280,7 +284,8 @@ private fun IosLiquidGlassBar(
     val density = LocalDensity.current
     val isDark = com.spytube.app.ui.theme.LocalSpyTubeColors.current.isDark
 
-    val selectedMainIndex = mainItems.indexOfFirst { it.isSelected }
+    val allItems = mainItems + searchItem
+    val selectedMainIndex = allItems.indexOfFirst { it.isSelected }
     val isSearchSelected = searchItem.isSelected
 
     var dragFraction by remember { mutableStateOf<Float?>(null) }
@@ -412,8 +417,8 @@ private fun IosLiquidGlassBar(
                     onDrawSurface = { drawRect(effectiveBarFill) }
                 )
                 .clip(FloatingBarShape)
-                .pointerInput(mainItems) {
-                    val count = mainItems.size
+                .pointerInput(allItems) {
+                    val count = allItems.size
                     if (count <= 0) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
@@ -426,9 +431,9 @@ private fun IosLiquidGlassBar(
                             isPressedInCapsule = false
                             if (finalFraction != null) {
                                 val target = GlassFloatingNavSpec.resolveTargetTabIndex(finalFraction, count)
-                                if (target in mainItems.indices) {
+                                if (target in allItems.indices) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    mainItems[target].onClick()
+                                    allItems[target].onClick()
                                 }
                             }
                         },
@@ -449,10 +454,13 @@ private fun IosLiquidGlassBar(
                     )
                 }
         ) {
-            val tabsCount = mainItems.size.coerceAtLeast(1)
+            val tabsCount = allItems.size.coerceAtLeast(1)
             val tabWidth = maxWidth / tabsCount
-            val dropletWidth = (tabWidth - 10.dp).coerceAtLeast(40.dp)
-            val dropletX = tabWidth * animatedTabPosition + (tabWidth - dropletWidth) / 2
+            // Minimized capsule is narrow: droplet must shrink with it,
+            // never keep a fixed minimum that escapes the pill.
+            val dropletWidth = (tabWidth - 10.dp).coerceAtLeast(0.dp)
+            val dropletX = (tabWidth * animatedTabPosition + (tabWidth - dropletWidth) / 2)
+                .coerceIn(0.dp, (maxWidth - dropletWidth).coerceAtLeast(0.dp))
             val stretch = (abs(velocity) * 0.60f).coerceIn(0f, 0.24f)
             // Liquid morph: the droplet widens while travelling between
             // tabs and settles back on arrival.
@@ -496,13 +504,15 @@ private fun IosLiquidGlassBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                mainItems.forEach { item ->
+                allItems.forEach { item ->
                     FloatingGlassTabItem(
                         item = item,
                         templateMode = false,
                         onPressedChanged = { pressed -> isPressedInCapsule = pressed },
                         modifier = Modifier
-                            .weight(1f)
+                            // Non-selected tabs give up their space as the
+                            // capsule minimizes, selected stays centered.
+                            .weight(if (item.isSelected) 1f else (1f - minimizeProgress).coerceAtLeast(0.01f))
                             .alpha(if (item.isSelected) 1f else 1f - minimizeProgress)
                     )
                 }
@@ -510,92 +520,7 @@ private fun IosLiquidGlassBar(
         }
 
         }
-        Spacer(modifier = Modifier.width(GlassFloatingNavSpec.SearchOrbGapDp.dp))
 
-        // Detached circular search orb, same glass as the capsule.
-        val orbInteraction = remember { MutableInteractionSource() }
-        val orbPressed by orbInteraction.collectIsPressedAsState()
-        val orbScale by animateFloatAsState(
-            targetValue = if (orbPressed) 0.94f else 1f,
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
-            label = "ios_glass_orb_scale"
-        )
-        Box(
-            modifier = Modifier
-                .size(GlassFloatingNavSpec.SearchOrbSizeDp.dp)
-                .graphicsLayer { scaleX = orbScale; scaleY = orbScale }
-                .shadow(
-                    elevation = GlassFloatingNavSpec.ShadowElevationDp.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Transparent,
-                    spotColor = Color.Black.copy(alpha = 0.35f)
-                )
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    effects = {
-                        vibrancy()
-                        blur(GlassFloatingNavSpec.BackdropBlurRadiusDp.dp.toPx())
-                        lens(
-                            refractionHeight = GlassFloatingNavSpec.LensHeightDp.dp.toPx(),
-                            refractionAmount = GlassFloatingNavSpec.LensAmountDp.dp.toPx(),
-                            depthEffect = true,
-                            chromaticAberration = true
-                        )
-                    },
-                    highlight = { Highlight.Default },
-                    innerShadow = { InnerShadow.Default },
-                    onDrawSurface = { drawRect(effectiveBarFill) }
-                )
-                .clip(CircleShape)
-                .semantics(mergeDescendants = true) {}
-                .focusRing(CircleShape)
-                .selectable(
-                    selected = searchItem.isSelected,
-                    interactionSource = orbInteraction,
-                    indication = null,
-                    role = Role.Tab
-                ) { searchItem.onClick() },
-            contentAlignment = Alignment.Center
-        ) {
-            if (isSearchSelected) {
-                var orbDropletIn by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) { orbDropletIn = true }
-                val orbDropletScale by animateFloatAsState(
-                    targetValue = if (orbDropletIn) 1f else 0.8f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f),
-                    label = "ios_glass_orb_droplet"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(GlassFloatingNavSpec.ActivePillHeightDp.dp)
-                        .graphicsLayer { scaleX = orbDropletScale; scaleY = orbDropletScale }
-                        .drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { CircleShape },
-                            effects = {
-                                vibrancy()
-                                blur(GlassFloatingNavSpec.ActiveDropletBlurRadiusDp.dp.toPx())
-                                lens(
-                                    refractionHeight = 20.dp.toPx(),
-                                    refractionAmount = 36.dp.toPx(),
-                                    depthEffect = true,
-                                    chromaticAberration = true
-                                )
-                            },
-                            highlight = { Highlight.Default },
-                            onDrawSurface = { drawRect(dropletFill) }
-                        )
-                        .clip(CircleShape)
-                )
-            }
-            Icon(
-                imageVector = searchItem.icon,
-                contentDescription = searchItem.title,
-                tint = if (searchItem.isSelected) ActiveInkColor else InactiveInkColor,
-                modifier = Modifier.size(25.dp)
-            )
-        }
     }
 }
 
@@ -633,7 +558,7 @@ private fun ComposeFallbackGlassBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                mainItems.forEach { item ->
+                (mainItems + searchItem).forEach { item ->
                     FloatingGlassTabItem(
                         item = item,
                         templateMode = false,
@@ -643,39 +568,6 @@ private fun ComposeFallbackGlassBar(
             }
         }
 
-        Spacer(modifier = Modifier.width(GlassFloatingNavSpec.SearchOrbGapDp.dp))
-
-        Box(
-            modifier = Modifier
-                .size(GlassFloatingNavSpec.SearchOrbSizeDp.dp)
-                .safeGlass(
-                    backdrop = backdrop,
-                    shape = CircleShape,
-                    material = GlassMaterial.Chrome,
-                    surfaceBrush = FallbackBarBrush,
-                    blurRadius = GlassFloatingNavSpec.BackdropBlurRadiusDp.dp,
-                    lensHeight = GlassFloatingNavSpec.LensHeightDp.dp,
-                    lensAmount = GlassFloatingNavSpec.LensAmountDp.dp
-                )
-                .clip(CircleShape)
-                .border(0.9.dp, FallbackRimBrush, CircleShape)
-                .semantics(mergeDescendants = true) {}
-                .focusRing(CircleShape)
-                .selectable(
-                    selected = searchItem.isSelected,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Tab
-                ) { searchItem.onClick() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = searchItem.icon,
-                contentDescription = searchItem.title,
-                tint = if (searchItem.isSelected) ActiveInkColor else InactiveInkColor,
-                modifier = Modifier.size(25.dp)
-            )
-        }
     }
 }
 
@@ -761,7 +653,7 @@ private fun FloatingGlassTabItem(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxHeight()
+            modifier = Modifier.fillMaxHeight().padding(bottom = 3.dp)
         ) {
             Box(
                 modifier = Modifier.size(22.dp),
@@ -806,6 +698,7 @@ private fun FloatingGlassTabItem(
                     softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

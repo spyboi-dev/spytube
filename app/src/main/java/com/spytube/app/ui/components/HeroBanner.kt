@@ -191,12 +191,10 @@ fun HeroBanner(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            // Scroll-driven parallax: artwork drifts at 0.3x scroll,
-                            // overscaled so no edge gap opens. Off under reduced motion.
+                            // No overscale: artwork at original size.
+                            // Parallax zoom read as a cropped banner.
                             if (!reducedMotion) {
-                                scaleX = 1.12f
-                                scaleY = 1.12f
-                                translationY = (scrollOffset() * 0.3f).coerceIn(0f, 180f)
+                                translationY = (scrollOffset() * 0.15f).coerceIn(0f, 60f)
                             }
                         }
                 )
@@ -434,8 +432,8 @@ fun HeroBanner(
 
             Spacer(modifier = Modifier.height(SpyTubeSpacing.xl))
 
-            // Pagination dots: fixed 24dp tracks, capsule fill via graphicsLayer
-            // scaleX (transform only), each a named 48dp button
+            // Pagination dots at original size: 6dp circles, active
+            // stretches to a 20dp capsule. Named buttons for TalkBack.
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -450,7 +448,8 @@ fun HeroBanner(
                     val slideTitle = items[index].displayTitle?.takeIf { it.isNotBlank() } ?: "Untitled"
                     Box(
                         modifier = Modifier
-                            .size(SpyTubeSpacing.MinTouchTarget)
+                            .width(32.dp)
+                            .height(SpyTubeSpacing.MinTouchTarget)
                             .semantics {
                                 contentDescription = "Slide ${index + 1} of ${items.size}: $slideTitle"
                                 selected = isActive
@@ -466,21 +465,11 @@ fun HeroBanner(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(24.dp)
+                                .width((6 + 14 * activeFraction).dp)
                                 .height(6.dp)
                                 .clip(CircleShape)
-                                .background(White.copy(alpha = 0.38f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = activeFraction
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
-                                    }
-                                    .background(White)
-                            )
-                        }
+                                .background(White.copy(alpha = 0.38f + 0.62f * activeFraction))
+                        )
                     }
                 }
             }
