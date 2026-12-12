@@ -1,6 +1,7 @@
 package com.spytube.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -256,12 +257,20 @@ private fun StreamingSourcesSection() {
             .padding(horizontal = SpyTubeSpacing.lg)
             .padding(bottom = SpyTubeSpacing.lg)
     ) {
+        // iOS grouped list: small caps header, one rounded card, hairline.
         Text(
-            text = "Streaming sources",
-            color = colors.textPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = SpyTubeSpacing.sm)
+            text = "STREAMING SOURCES",
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(start = SpyTubeSpacing.md, bottom = SpyTubeSpacing.sm)
         )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(SpyTubeRadius.xl)
+                .background(colors.cardBg)
+                .padding(horizontal = SpyTubeSpacing.md)
+        ) {
         ProviderToggleRow(
             label = "MovieBox",
             detail = "Multi-language audio and subtitles",
@@ -270,6 +279,12 @@ private fun StreamingSourcesSection() {
                 movieBox = it
                 com.spytube.app.api.ProviderSettings.setEnabled(context, com.spytube.app.api.ProviderSettings.MOVIEBOX, it)
             }
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(colors.textMuted.copy(alpha = 0.25f))
         )
         ProviderToggleRow(
             label = "4KHDHub",
@@ -280,6 +295,7 @@ private fun StreamingSourcesSection() {
                 com.spytube.app.api.ProviderSettings.setEnabled(context, com.spytube.app.api.ProviderSettings.FOURKHDHUB, it)
             }
         )
+        }
     }
 }
 
