@@ -43,7 +43,7 @@ fun rememberTitleCollapsed(listState: LazyListState): Boolean {
     val collapsed by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > 160
+                listState.firstVisibleItemScrollOffset > 480
         }
     }
     return collapsed

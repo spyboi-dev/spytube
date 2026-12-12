@@ -514,7 +514,7 @@ private fun PosterContextMenu(
     androidx.compose.material3.DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = colors.glassSurface,
+        containerColor = colors.glassSurface.copy(alpha = 0.97f),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
     ) {
         androidx.compose.material3.DropdownMenuItem(

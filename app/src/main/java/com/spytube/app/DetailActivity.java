@@ -140,6 +140,7 @@ public class DetailActivity extends AppCompatActivity {
         if (detailScroll != null && stickyHeaderBg != null) {
             final float fadeRange = dpToPx(180);
             final android.widget.TextView inlineTitleView = findViewById(R.id.inline_title);
+            final android.view.View miniPlayView = findViewById(R.id.btn_play_mini);
             detailScroll.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener)
                     (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
                         float alpha = Math.max(0f, Math.min(1f, scrollY / fadeRange));
@@ -150,6 +151,10 @@ public class DetailActivity extends AppCompatActivity {
                             }
                             inlineTitleView.setAlpha(alpha);
                         }
+                        if (miniPlayView != null) {
+                            miniPlayView.setAlpha(alpha);
+                            miniPlayView.setClickable(alpha > 0.5f);
+                        }
                     });
         }
 
@@ -159,6 +164,10 @@ public class DetailActivity extends AppCompatActivity {
         overviewView = findViewById(R.id.overview);
         overviewToggle = findViewById(R.id.btn_overview_toggle);
         Button btnPlay = findViewById(R.id.btn_play);
+        android.view.View miniPlay = findViewById(R.id.btn_play_mini);
+        if (miniPlay != null && btnPlay != null) {
+            miniPlay.setOnClickListener(v -> btnPlay.performClick());
+        }
         LinearLayout seasonContainer = findViewById(R.id.season_container);
         episodesContainer = findViewById(R.id.episodes_container);
         genreScroll = findViewById(R.id.genre_scroll);

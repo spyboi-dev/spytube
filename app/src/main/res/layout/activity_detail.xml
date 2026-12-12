@@ -380,6 +380,20 @@
             android:letterSpacing="-0.01" />
 
         <ImageView
+            android:id="@+id/btn_play_mini"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="top|end"
+            android:background="@drawable/glisse_pill_glass"
+            android:src="@android:drawable/ic_media_play"
+            android:padding="14dp"
+            android:scaleType="fitCenter"
+            android:clickable="false"
+            android:focusable="true"
+            android:contentDescription="Play"
+            android:alpha="0" />
+
+        <ImageView
             android:id="@+id/btn_mute"
             android:layout_width="48dp"
             android:layout_height="48dp"
