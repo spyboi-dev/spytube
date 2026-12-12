@@ -256,7 +256,7 @@ private fun BottomSearchBar(
         label = "searchBarNavLift"
     )
 
-    Box(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .then(
@@ -265,7 +265,12 @@ private fun BottomSearchBar(
             )
             .padding(horizontal = SpyTubeSpacing.lg)
             .padding(top = SpyTubeSpacing.md, bottom = SpyTubeSpacing.sm)
-            .offset(y = -navLift)
+            .offset(y = -navLift),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
             .height(52.dp)
             .shadow(
                 elevation = 16.dp,
@@ -374,6 +379,34 @@ private fun BottomSearchBar(
                 )
             }
         }
+    }
+    // iOS search Cancel: appears with the keyboard, clears and dismisses.
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    AnimatedVisibility(
+        visible = isKeyboardVisible,
+        enter = fadeIn(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong)) +
+            androidx.compose.animation.expandHorizontally(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong)),
+        exit = fadeOut(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong)) +
+            androidx.compose.animation.shrinkHorizontally(tween(SpyTubeMotion.DurationFast, easing = SpyTubeMotion.EaseOutStrong))
+    ) {
+        Text(
+            text = "Cancel",
+            color = extColors.accentRedText,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .padding(start = SpyTubeSpacing.md)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button
+                ) {
+                    onClear()
+                    keyboardController?.hide()
+                }
+                .padding(vertical = SpyTubeSpacing.sm)
+        )
+    }
     }
 }
 

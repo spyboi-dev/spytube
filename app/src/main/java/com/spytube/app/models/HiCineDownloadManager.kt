@@ -382,12 +382,24 @@ object HiCineDownloadManager {
 
     
     @JvmStatic
-    fun searchDownloadsBlocking(searchTitle: String, tmdbId: String, isTv: Boolean, season: Int?, episode: Int?): List<HiCineDownloadLink> {
+    fun searchDownloadsBlocking(
+        searchTitle: String,
+        tmdbId: String,
+        isTv: Boolean,
+        season: Int?,
+        episode: Int?,
+        context: android.content.Context? = null,
+        year: String? = null
+    ): List<HiCineDownloadLink> {
         return kotlinx.coroutines.runBlocking {
             val combined = mutableListOf<HiCineDownloadLink>()
             val fourKJob = async(Dispatchers.IO) {
                 try {
-                    com.spytube.app.api.FourKHDHubClient.fetchLinks(
+                    if (context != null &&
+                        !com.spytube.app.api.ProviderSettings.isEnabled(context, com.spytube.app.api.ProviderSettings.FOURKHDHUB)
+                    ) {
+                        emptyList<HiCineDownloadLink>()
+                    } else com.spytube.app.api.FourKHDHubClient.fetchLinks(
                         searchTitle = searchTitle,
                         tmdbId = tmdbId,
                         isTv = isTv,
@@ -407,7 +419,9 @@ object HiCineDownloadManager {
                         isTv = isTv,
                         season = season,
                         episode = episode,
-                        title = searchTitle
+                        title = searchTitle,
+                        context = context,
+                        year = year
                     )
                 } catch (e: Exception) {
                     emptyList<HiCineDownloadLink>()
@@ -753,7 +767,8 @@ object HiCineDownloadManager {
         val links = searchDownloadsBlocking(
             searchTitle, tmdbId, isTv,
             if (season > 0) season else null,
-            if (episode > 0) episode else null
+            if (episode > 0) episode else null,
+            context = context
         )
         val newLink = links.firstOrNull {
             sanitizeQuality(it.quality).equals(sanitizeQuality(quality), ignoreCase = true)
@@ -854,7 +869,8 @@ object HiCineDownloadManager {
                 val links = searchDownloadsBlocking(
                     searchTitle, tmdbId, isTv,
                     if (season > 0) season else null,
-                    if (episode > 0) episode else null
+                    if (episode > 0) episode else null,
+                    context = context
                 )
                 val newLink = links.firstOrNull {
                     sanitizeQuality(it.quality).equals(sanitizeQuality(quality), ignoreCase = true)

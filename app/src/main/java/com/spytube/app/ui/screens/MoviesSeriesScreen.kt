@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -209,6 +210,12 @@ fun MoviesSeriesScreen(
             .fillMaxSize()
             .background(colors.bgGradient)
     ) {
+        val titleCollapsed = com.spytube.app.ui.components.rememberTitleCollapsed(listState)
+        com.spytube.app.ui.components.IosInlineNavBar(
+            title = "Movies",
+            visible = titleCollapsed,
+            modifier = Modifier.align(Alignment.TopCenter).zIndex(5f)
+        )
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -220,6 +227,9 @@ fun MoviesSeriesScreen(
                     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             )
         ) {
+            item(key = "large_title") {
+                com.spytube.app.ui.components.IosLargeTitle("Movies")
+            }
             // Segmented glass toggle (48dp touch targets + WCAG AAA inactive contrast)
             item {
                 Box(

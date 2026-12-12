@@ -143,6 +143,13 @@ public class DetailActivity extends AppCompatActivity {
                     (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
                         float alpha = Math.max(0f, Math.min(1f, scrollY / fadeRange));
                         stickyHeaderBg.setAlpha(alpha);
+                        android.widget.TextView inlineTitle = findViewById(R.id.inline_title);
+                        if (inlineTitle != null) {
+                            if (media != null && inlineTitle.getText().length() == 0) {
+                                inlineTitle.setText(media.getDisplayTitle());
+                            }
+                            inlineTitle.setAlpha(alpha);
+                        }
                     });
         }
 
@@ -850,6 +857,43 @@ public class DetailActivity extends AppCompatActivity {
         dropdownText.setText("Season " + selectedSeason);
         loadSeasonEpisodes(selectedSeason);
 
+        // iOS segmented control for up to five seasons; menu beyond that.
+        LinearLayout segmented = findViewById(R.id.season_segmented);
+        if (segmented != null && validSeasons.size() <= 5) {
+            segmented.setVisibility(View.VISIBLE);
+            dropdown.setVisibility(View.GONE);
+            segmented.removeAllViews();
+            for (TvDetails.Season s : validSeasons) {
+                TextView seg = new TextView(this);
+                seg.setText("S" + s.seasonNumber);
+                seg.setTextSize(13);
+                seg.setGravity(android.view.Gravity.CENTER);
+                seg.setPadding(dpToPx(12), 0, dpToPx(12), 0);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT);
+                seg.setLayoutParams(lp);
+                seg.setTag(s.seasonNumber);
+                seg.setOnClickListener(v -> {
+                    int sn = (Integer) v.getTag();
+                    selectedSeason = sn;
+                    dropdownText.setText("Season " + sn);
+                    loadSeasonEpisodes(sn);
+                    for (int i = 0; i < segmented.getChildCount(); i++) {
+                        TextView child = (TextView) segmented.getChildAt(i);
+                        boolean active = (Integer) child.getTag() == sn;
+                        child.setBackgroundResource(active ? R.drawable.segmented_selected : 0);
+                        child.setTextColor(active ? 0xFFFFFFFF : 0xFF9A9AB2);
+                        child.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                    }
+                });
+                boolean active = s.seasonNumber == selectedSeason;
+                seg.setBackgroundResource(active ? R.drawable.segmented_selected : 0);
+                seg.setTextColor(active ? 0xFFFFFFFF : 0xFF9A9AB2);
+                seg.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                segmented.addView(seg);
+            }
+        }
+
         // Season dropdown popup
         dropdown.setOnClickListener(v -> {
             android.widget.PopupMenu popup = new android.widget.PopupMenu(
@@ -1274,7 +1318,9 @@ public class DetailActivity extends AppCompatActivity {
             try {
                 java.util.List<com.spytube.app.models.HiCineDownloadLink> links =
                         com.spytube.app.models.HiCineDownloadManager.searchDownloadsBlocking(
-                                searchTitle, tmdbId, isTv, season, episode
+                                searchTitle, tmdbId, isTv, season, episode,
+                                this,
+                                media != null ? media.getYear() : null
                         );
 
                 runOnUiThread(this::dismissDownloadLoadingDialog);

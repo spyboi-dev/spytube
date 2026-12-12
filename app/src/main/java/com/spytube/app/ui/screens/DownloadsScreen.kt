@@ -124,7 +124,7 @@ fun DownloadsScreen() {
                 Text(
                     text = "Downloads",
                     color = colors.textPrimary,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.displayLarge,
                     fontWeight = FontWeight.Bold
                 )
                 if (downloads.isNotEmpty()) {

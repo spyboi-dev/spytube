@@ -62,7 +62,7 @@ fun MyListScreen(
             Text(
                 text = "My List",
                 color = colors.textPrimary,
-                style = MaterialTheme.typography.headlineLarge,
+                style = MaterialTheme.typography.displayLarge,
                 modifier = Modifier.padding(
                     start = SpyTubeSpacing.lg,
                     top = SpyTubeSpacing.md,

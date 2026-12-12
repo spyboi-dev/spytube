@@ -189,7 +189,7 @@ fun LiveTvScreen() {
                     Text(
                         text = "Live TV",
                         color = colors.textPrimary,
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.displayLarge,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
@@ -366,7 +366,9 @@ fun LiveTvScreen() {
                     )
                 }
 
+                val liveListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
+                    state = liveListState,
                     contentPadding = PaddingValues(
                         start = SpyTubeSpacing.lg,
                         end = SpyTubeSpacing.lg,

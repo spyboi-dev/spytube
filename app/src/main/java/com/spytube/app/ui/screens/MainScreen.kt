@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -208,6 +209,13 @@ fun MainScreen(
     val themeColors = LocalSpyTubeColors.current
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val titleCollapsed = com.spytube.app.ui.components.rememberTitleCollapsed(listState)
+        com.spytube.app.ui.components.IosInlineNavBar(
+            title = "Home",
+            visible = titleCollapsed,
+            backdrop = backdrop,
+            modifier = Modifier.align(Alignment.TopCenter).zIndex(5f)
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()

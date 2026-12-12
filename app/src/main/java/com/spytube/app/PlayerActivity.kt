@@ -53,6 +53,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -2611,18 +2612,37 @@ fun NetflixPlayerScreen(
                                 strokeWidth = 3.5.dp
                             )
                         } else {
+                            // iOS player feel: glyph pops with a spring on
+                            // play/pause change and compresses under touch.
+                            val centerInteraction = remember { MutableInteractionSource() }
+                            val centerPressed by centerInteraction.collectIsPressedAsState()
+                            var glyphPop by remember { mutableStateOf(false) }
+                            LaunchedEffect(isPlaying) { glyphPop = true }
+                            val glyphScale by animateFloatAsState(
+                                targetValue = when {
+                                    centerPressed -> 0.85f
+                                    glyphPop -> 1f
+                                    else -> 0.8f
+                                },
+                                animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 420f),
+                                label = "centerGlyphScale"
+                            )
                             IconButton(
                                 onClick = {
+                                    glyphPop = false
                                     if (activePlayer().isPlaying) activePlayer().pause() else activePlayer().play()
                                     controlsVisible = true
                                 },
+                                interactionSource = centerInteraction,
                                 modifier = Modifier.size(68.dp)
                             ) {
                                 Icon(
                                     if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause" else "Play",
                                     tint = Color.White,
-                                    modifier = Modifier.size(56.dp)
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .graphicsLayer { scaleX = glyphScale; scaleY = glyphScale }
                                 )
                             }
                         }

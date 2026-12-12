@@ -215,6 +215,16 @@
                         android:letterSpacing="-0.02" />
 
                     <LinearLayout
+                        android:id="@+id/season_segmented"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:orientation="horizontal"
+                        android:gravity="center"
+                        android:padding="3dp"
+                        android:background="@drawable/segmented_track"
+                        android:visibility="gone" />
+
+                    <LinearLayout
                         android:id="@+id/season_dropdown"
                         android:layout_width="wrap_content"
                         android:layout_height="48dp"
@@ -354,6 +364,20 @@
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="Back" />
+
+        <TextView
+            android:id="@+id/inline_title"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_gravity="top|center_horizontal"
+            android:gravity="center"
+            android:alpha="0"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:letterSpacing="-0.01" />
 
         <ImageView
             android:id="@+id/btn_mute"

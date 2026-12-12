@@ -64,6 +64,7 @@ fun GlassMediaCard(
     val haptic = LocalHapticFeedback.current
     val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    var menuExpanded by remember { mutableStateOf(false) }
     var imageLoadFailed by remember(mediaItem.posterPath) { mutableStateOf(false) }
 
     Column(
@@ -81,7 +82,7 @@ fun GlassMediaCard(
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    FavoritesManager.toggleFavorite(context, mediaItem)
+                    menuExpanded = true
                 }
             )
     ) {
@@ -93,6 +94,12 @@ fun GlassMediaCard(
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
         ) {
+            PosterContextMenu(
+                expanded = menuExpanded,
+                mediaItem = mediaItem,
+                onDismiss = { menuExpanded = false },
+                onDetails = onClick
+            )
             if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
                 val imageModel = remember(mediaItem.posterPath) {
                     ImageRequest.Builder(context)
@@ -163,6 +170,7 @@ fun Top10NumberedCard(
     val haptic = LocalHapticFeedback.current
     val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    var menuExpanded by remember { mutableStateOf(false) }
     var imageLoadFailed by remember(mediaItem.posterPath) { mutableStateOf(false) }
 
     Column(
@@ -180,7 +188,7 @@ fun Top10NumberedCard(
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    FavoritesManager.toggleFavorite(context, mediaItem)
+                    menuExpanded = true
                 }
             )
     ) {
@@ -192,6 +200,12 @@ fun Top10NumberedCard(
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
         ) {
+            PosterContextMenu(
+                expanded = menuExpanded,
+                mediaItem = mediaItem,
+                onDismiss = { menuExpanded = false },
+                onDetails = onClick
+            )
             if (!mediaItem.posterPath.isNullOrEmpty() && !imageLoadFailed) {
                 val imageModel = remember(mediaItem.posterPath) {
                     ImageRequest.Builder(context)
@@ -285,6 +299,7 @@ fun ContinueWatchingCard(
     val haptic = LocalHapticFeedback.current
     val colors = LocalSpyTubeColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    var menuExpanded by remember { mutableStateOf(false) }
     val playInteractionSource = remember { MutableInteractionSource() }
 
     // Real progress only: fraction from stored position + duration. TV history
@@ -319,7 +334,7 @@ fun ContinueWatchingCard(
                 onClick = { onClick() },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    FavoritesManager.toggleFavorite(context, mediaItem)
+                    menuExpanded = true
                 }
             )
     ) {
@@ -331,6 +346,12 @@ fun ContinueWatchingCard(
                 .clip(SpyTubeRadius.md)
                 .background(colors.cardBg)
         ) {
+            PosterContextMenu(
+                expanded = menuExpanded,
+                mediaItem = mediaItem,
+                onDismiss = { menuExpanded = false },
+                onDetails = onClick
+            )
             val imgPath = mediaItem.backdropPath ?: mediaItem.posterPath
             if (!imgPath.isNullOrEmpty()) {
                 val imageModel = remember(imgPath) {
@@ -476,4 +497,44 @@ private fun cardContentDescription(mediaItem: MediaItem): String {
     if (mediaItem.voteAverage > 0.0) parts.add("rated ${mediaItem.rating}")
     mediaItem.year?.takeIf { it != "N/A" && it.isNotBlank() }?.let { parts.add(it) }
     return parts.joinToString(", ")
+}
+
+
+// iOS context menu: long-press a poster for quick actions.
+@Composable
+private fun PosterContextMenu(
+    expanded: Boolean,
+    mediaItem: MediaItem,
+    onDismiss: () -> Unit,
+    onDetails: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalSpyTubeColors.current
+    val isFavorite = FavoritesManager.isFavorite(context, mediaItem)
+    androidx.compose.material3.DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.glassSurface,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    ) {
+        androidx.compose.material3.DropdownMenuItem(
+            text = {
+                Text(
+                    if (isFavorite) "Remove from My List" else "Add to My List",
+                    color = colors.textPrimary
+                )
+            },
+            onClick = {
+                FavoritesManager.toggleFavorite(context, mediaItem)
+                onDismiss()
+            }
+        )
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text("Details", color = colors.textPrimary) },
+            onClick = {
+                onDismiss()
+                onDetails()
+            }
+        )
+    }
 }
