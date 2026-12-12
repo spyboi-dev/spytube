@@ -360,7 +360,7 @@ private fun IosLiquidGlassBar(
         animationSpec = if (reducedMotion) tween(150) else spring(dampingRatio = 0.8f, stiffness = 300f),
         label = "ios_glass_minimize"
     )
-    val capsuleFraction = 1f - 0.78f * minimizeProgress
+    val capsuleFraction = 1f - 0.84f * minimizeProgress
 
     val barFill = if (isDark) Color(0xFF101014).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.28f)
     val effectiveBarFill = if (android.os.Build.VERSION.SDK_INT < 31) {
@@ -372,7 +372,7 @@ private fun IosLiquidGlassBar(
 
     Row(
         modifier = modifier
-            .height((GlassFloatingNavSpec.BarHeightDp - 8f * minimizeProgress).dp)
+            .height((GlassFloatingNavSpec.BarHeightDp - 16f * minimizeProgress).dp)
             .graphicsLayer {
                 alpha = enterProgress.coerceIn(0f, 1f)
                 translationY = (1f - enterProgress) * 24.dp.toPx()
@@ -477,7 +477,7 @@ private fun IosLiquidGlassBar(
                 modifier = Modifier
                     .offset(x = dropletX)
                     .align(Alignment.CenterStart)
-                    .size(width = dropletWidth, height = (GlassFloatingNavSpec.ActivePillHeightDp - 6f * minimizeProgress).dp)
+                    .size(width = dropletWidth, height = (GlassFloatingNavSpec.ActivePillHeightDp - 12f * minimizeProgress).dp)
                     .alpha(dropletActive)
                     .graphicsLayer {
                         scaleX = (1f + stretch) * morphScaleX * (1f + 0.05f * dropletPress)
@@ -513,6 +513,7 @@ private fun IosLiquidGlassBar(
                     FloatingGlassTabItem(
                         item = item,
                         templateMode = false,
+                        labelAlpha = 1f - minimizeProgress,
                         onPressedChanged = { pressed -> isPressedInCapsule = pressed },
                         modifier = Modifier
                             // Non-selected tabs give up their space as the
@@ -588,6 +589,7 @@ private fun FloatingGlassTabItem(
     item: NavItem,
     templateMode: Boolean,
     modifier: Modifier = Modifier,
+    labelAlpha: Float = 1f,
     onPressedChanged: (Boolean) -> Unit = {}
 ) {
     val density = LocalDensity.current.density
@@ -709,7 +711,7 @@ private fun FloatingGlassTabItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().alpha(labelAlpha)
                 )
             }
         }
