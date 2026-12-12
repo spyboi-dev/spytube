@@ -8,6 +8,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
@@ -518,10 +521,30 @@ private fun PosterContextMenu(
         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
     ) {
         androidx.compose.material3.DropdownMenuItem(
+            text = { Text("Play", color = colors.textPrimary) },
+            leadingIcon = {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.textPrimary)
+            },
+            onClick = {
+                onDismiss()
+                com.spytube.app.models.WatchHistoryManager.addToHistory(context, mediaItem)
+                val intent = android.content.Intent(context, com.spytube.app.PlayerActivity::class.java)
+                intent.putExtra("media", mediaItem)
+                context.startActivity(intent)
+            }
+        )
+        androidx.compose.material3.DropdownMenuItem(
             text = {
                 Text(
                     if (isFavorite) "Remove from My List" else "Add to My List",
                     color = colors.textPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    if (isFavorite) Icons.Rounded.Check else Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = colors.textPrimary
                 )
             },
             onClick = {
@@ -531,6 +554,9 @@ private fun PosterContextMenu(
         )
         androidx.compose.material3.DropdownMenuItem(
             text = { Text("Details", color = colors.textPrimary) },
+            leadingIcon = {
+                Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.textPrimary)
+            },
             onClick = {
                 onDismiss()
                 onDetails()
