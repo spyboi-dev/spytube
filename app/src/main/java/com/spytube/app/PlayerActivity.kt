@@ -331,6 +331,7 @@ class PlayerActivity : ComponentActivity() {
         // iOS full-screen cover: slide up.
         @Suppress("DEPRECATION") overridePendingTransition(R.anim.ios_cover_in, R.anim.ios_cover_out)
         enableEdgeToEdge()
+        onBackPressedDispatcher.addCallback(this, backCallback)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         setupImmersiveFullscreen()
 
@@ -426,14 +427,22 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    override fun onBackPressed() {
-        if (isTaskRoot) {
-            val homeIntent = android.content.Intent(this, MainActivity::class.java).apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+    // Predictive back: callback instead of the deprecated override, so the
+    // system gesture can preview the exit (enableOnBackInvokedCallback).
+    private val backCallback = object : androidx.activity.OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            if (isTaskRoot) {
+                val homeIntent = android.content.Intent(
+                    this@PlayerActivity, MainActivity::class.java
+                ).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                startActivity(homeIntent)
             }
-            startActivity(homeIntent)
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
         }
-        super.onBackPressed()
     }
 
     private fun setupImmersiveFullscreen() {
