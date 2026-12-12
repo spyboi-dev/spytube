@@ -490,8 +490,8 @@ private fun IosLiquidGlassBar(
                             vibrancy()
                             blur(GlassFloatingNavSpec.ActiveDropletBlurRadiusDp.dp.toPx())
                             lens(
-                                refractionHeight = 20.dp.toPx(),
-                                refractionAmount = 36.dp.toPx() * (1f + 0.35f * dropletPress),
+                                refractionHeight = (20f - 8f * minimizeProgress).dp.toPx(),
+                                refractionAmount = (36f - 16f * minimizeProgress).dp.toPx() * (1f + 0.35f * dropletPress),
                                 depthEffect = true,
                                 chromaticAberration = true
                             )
@@ -685,7 +685,7 @@ private fun FloatingGlassTabItem(
                 )
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height((2f * labelAlpha).dp))
 
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
@@ -711,7 +711,7 @@ private fun FloatingGlassTabItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().alpha(labelAlpha)
+                    modifier = Modifier.fillMaxWidth().height((14f * labelAlpha).dp).alpha(labelAlpha)
                 )
             }
         }
