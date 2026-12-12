@@ -46,6 +46,7 @@ import com.spytube.app.models.PlaybackResumeStore
 import com.spytube.app.ui.theme.Black
 import com.spytube.app.ui.theme.LocalSpyTubeColors
 import com.spytube.app.ui.theme.SpyTubeRadius
+import com.spytube.app.ui.theme.posterCardWidth
 import com.spytube.app.ui.theme.SpyTubeSpacing
 import com.spytube.app.ui.theme.White
 import com.spytube.app.ui.theme.focusRing
@@ -67,7 +68,7 @@ fun GlassMediaCard(
 
     Column(
         modifier = modifier
-            .width(128.dp)
+            .width(posterCardWidth())
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .focusRing(SpyTubeRadius.md)
             .semantics(mergeDescendants = true) {
@@ -166,7 +167,7 @@ fun Top10NumberedCard(
 
     Column(
         modifier = modifier
-            .width(136.dp)
+            .width(posterCardWidth() + 8.dp)
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .focusRing(SpyTubeRadius.md)
             .semantics(mergeDescendants = true) {
@@ -308,7 +309,7 @@ fun ContinueWatchingCard(
 
     Column(
         modifier = modifier
-            .width(208.dp)
+            .width(posterCardWidth() * 1.6f)
             .pressableScale(interactionSource = interactionSource, targetScale = 0.96f)
             .focusRing(SpyTubeRadius.md)
             .combinedClickable(

@@ -121,7 +121,7 @@ fun MyListScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Adaptive(minSize = 108.dp),
                     contentPadding = PaddingValues(
                         start = SpyTubeSpacing.md,
                         end = SpyTubeSpacing.md,

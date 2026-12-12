@@ -239,20 +239,41 @@ val LightExtendedColors = SpyTubeExtendedColors(
 // Single family by decision: poster artwork carries display weight in a
 // catalog UI, and one platform face keeps small-size legibility uniform.
 // Hierarchy comes from weight, size, and tracking tokens below.
-// iOS type scale (HIG): large title 34, title1 28, title2 22, title3 20,
-// headline 17 semibold, body 17, subhead 15, footnote 13, caption 12/11.
+// iOS hierarchy at Android sizes: same ranking and tracking as HIG, sized
+// for Android densities and the full range of screen widths.
 val SpyTubeTypography = Typography(
-    displayLarge = TextStyle(fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 41.sp, letterSpacing = (-0.6).sp),
-    headlineLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp, letterSpacing = (-0.4).sp),
-    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp, letterSpacing = (-0.2).sp),
-    bodyLarge = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp, letterSpacing = (-0.2).sp),
-    bodyMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp, letterSpacing = (-0.1).sp),
-    bodySmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp),
+    displayLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 36.sp, letterSpacing = (-0.6).sp),
+    headlineLarge = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 31.sp, letterSpacing = (-0.5).sp),
+    headlineMedium = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 26.sp, letterSpacing = (-0.4).sp),
+    titleLarge = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, lineHeight = 24.sp, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, letterSpacing = (-0.2).sp),
+    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 21.sp, letterSpacing = (-0.1).sp),
+    bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, letterSpacing = (-0.1).sp),
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, lineHeight = 13.sp, letterSpacing = 0.1.sp)
 )
+
+// Responsive buckets by window width: compact phones, large phones and
+// foldables, tablets. Layout sizes key off these, never one fixed size.
+enum class SpyTubeWindowClass { Compact, Medium, Expanded }
+
+@Composable
+fun rememberWindowClass(): SpyTubeWindowClass {
+    val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    return when {
+        widthDp < 600 -> SpyTubeWindowClass.Compact
+        widthDp < 840 -> SpyTubeWindowClass.Medium
+        else -> SpyTubeWindowClass.Expanded
+    }
+}
+
+@Composable
+fun posterCardWidth(): androidx.compose.ui.unit.Dp = when (rememberWindowClass()) {
+    SpyTubeWindowClass.Compact -> 116.dp
+    SpyTubeWindowClass.Medium -> 132.dp
+    SpyTubeWindowClass.Expanded -> 152.dp
+}
 
 val LocalSpyTubeColors = staticCompositionLocalOf { DarkExtendedColors }
 val ColorScheme = DarkColorScheme

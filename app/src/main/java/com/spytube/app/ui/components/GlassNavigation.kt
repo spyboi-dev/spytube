@@ -196,6 +196,8 @@ fun GlassBottomNavigation(
     backdrop: Backdrop,
     mainItems: List<NavItem>,
     searchItem: NavItem,
+    minimized: Boolean = false,
+    onExpand: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -236,6 +238,8 @@ fun GlassBottomNavigation(
                 backdrop = backdrop,
                 mainItems = mainItems,
                 searchItem = searchItem,
+                minimized = minimized,
+                onExpand = onExpand,
                 modifier = navModifier
             )
         } else {
@@ -268,6 +272,8 @@ private fun IosLiquidGlassBar(
     backdrop: Backdrop,
     mainItems: List<NavItem>,
     searchItem: NavItem,
+    minimized: Boolean = false,
+    onExpand: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -342,6 +348,15 @@ private fun IosLiquidGlassBar(
         label = "ios_glass_enter"
     )
 
+    // Minimize on scroll (iOS tabBarMinimizeBehavior): the capsule shrinks
+    // to the selected tab; tapping it expands again.
+    val minimizeProgress by animateFloatAsState(
+        targetValue = if (minimized) 1f else 0f,
+        animationSpec = if (reducedMotion) tween(150) else spring(dampingRatio = 0.8f, stiffness = 300f),
+        label = "ios_glass_minimize"
+    )
+    val capsuleFraction = 1f - 0.78f * minimizeProgress
+
     val barFill = if (isDark) Color(0xFF101014).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.28f)
     val effectiveBarFill = if (android.os.Build.VERSION.SDK_INT < 31) {
         barFill.copy(alpha = (barFill.alpha + 0.35f).coerceAtMost(0.92f))
@@ -359,10 +374,20 @@ private fun IosLiquidGlassBar(
             },
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            contentAlignment = Alignment.CenterStart
+        ) {
         BoxWithConstraints(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth(capsuleFraction)
                 .fillMaxHeight()
+                .then(
+                    if (minimized) Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onExpand() } else Modifier
+                )
                 .shadow(
                     elevation = GlassFloatingNavSpec.ShadowElevationDp.dp,
                     shape = FloatingBarShape,
@@ -476,12 +501,15 @@ private fun IosLiquidGlassBar(
                         item = item,
                         templateMode = false,
                         onPressedChanged = { pressed -> isPressedInCapsule = pressed },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .alpha(if (item.isSelected) 1f else 1f - minimizeProgress)
                     )
                 }
             }
         }
 
+        }
         Spacer(modifier = Modifier.width(GlassFloatingNavSpec.SearchOrbGapDp.dp))
 
         // Detached circular search orb, same glass as the capsule.

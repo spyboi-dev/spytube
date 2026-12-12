@@ -27,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -415,10 +416,32 @@ fun AppNavHost(
         GlobalNavState.currentTab.value = 0
     }
 
+    // iOS tabBarMinimizeBehavior: scrolling down minimizes the bar to the
+    // selected tab; scrolling up (or tapping the bar) expands it again.
+    var navMinimized by remember { mutableStateOf(false) }
+    LaunchedEffect(currentTab) { navMinimized = false }
+    val navScrollConnection = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            private var accumulated = 0f
+            override fun onPreScroll(
+                available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+            ): androidx.compose.ui.geometry.Offset {
+                accumulated += available.y
+                when {
+                    accumulated < -240f -> { navMinimized = true; accumulated = 0f }
+                    accumulated > 120f -> { navMinimized = false; accumulated = 0f }
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgGradient)
+            .nestedScroll(navScrollConnection)
     ) {
         // Keep visited tabs composed: switching back restores scroll and data
         // instead of disposing the screen and refetching everything.
@@ -498,6 +521,7 @@ fun AppNavHost(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .zIndex(3f)
                     .fillMaxWidth()
                     .height(72.dp)
                     .background(
@@ -513,7 +537,9 @@ fun AppNavHost(
             SpyTubeFloatingBottomNav(
                 backdrop = backdrop,
                 currentTab = currentTab,
-                modifier = Modifier.align(Alignment.BottomCenter)
+                minimized = navMinimized,
+                onExpand = { navMinimized = false },
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(4f)
             )
         }
 
@@ -533,6 +559,8 @@ fun AppNavHost(
 fun SpyTubeFloatingBottomNav(
     backdrop: LayerBackdrop,
     currentTab: Int,
+    minimized: Boolean = false,
+    onExpand: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     GlassBottomNavigation(
@@ -558,6 +586,8 @@ fun SpyTubeFloatingBottomNav(
         searchItem = NavItem("Search", if (currentTab == 4) Icons.Rounded.Search else Icons.Outlined.Search, currentTab == 4) {
             GlobalNavState.currentTab.value = 4
         },
+        minimized = minimized,
+        onExpand = onExpand,
         modifier = modifier
     )
 }
