@@ -1,8 +1,12 @@
 package com.spytube.app.models;
 
+import androidx.compose.runtime.Stable;
 import com.google.gson.annotations.SerializedName;
 import java.io.Serializable;
 
+// Reference-stable for Compose: instances are not mutated while composed
+// in lists (Detail fills fields before display), so cards can skip.
+@Stable
 public class MediaItem implements Serializable {
     @SerializedName("id")
     public int id;
