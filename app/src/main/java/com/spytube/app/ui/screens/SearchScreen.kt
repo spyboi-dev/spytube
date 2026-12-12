@@ -435,21 +435,21 @@ private fun IdleContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = SpyTubeSpacing.xl),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = SpyTubeSpacing.lg),
+        horizontalAlignment = Alignment.Start
     ) {
         Spacer(modifier = Modifier.height(SpyTubeSpacing.xxxl))
+        // iOS large title, left aligned like the other tab roots.
         Text(
             text = "Search",
             color = extColors.textPrimary,
-            style = MaterialTheme.typography.headlineLarge
+            style = MaterialTheme.typography.displayLarge
         )
-        Spacer(modifier = Modifier.height(SpyTubeSpacing.sm))
+        Spacer(modifier = Modifier.height(SpyTubeSpacing.xs))
         Text(
             text = "Find movies & TV shows",
             color = extColors.textSecondary,
-            style = MaterialTheme.typography.bodyLarge,
-            textAlign = TextAlign.Center
+            style = MaterialTheme.typography.bodyLarge
         )
 
         if (recents.isNotEmpty()) {
