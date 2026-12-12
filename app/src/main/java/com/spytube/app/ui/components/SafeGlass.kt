@@ -142,12 +142,18 @@ fun Modifier.safeGlass(
                     vibrancy()
                 }
                 blur(blurRadius.toPx())
-                lens(
-                    refractionHeight = lensHeight.toPx(),
-                    refractionAmount = lensAmount.toPx() * pressBoost,
-                    depthEffect = material.useSpherical,
-                    chromaticAberration = material.useChromaticAberration
-                )
+                // kyant lens supports only rounded/corner shapes; a square
+                // edge (inline nav bar) throws, so it gets blur only.
+                if (shape is androidx.compose.foundation.shape.CornerBasedShape ||
+                    shape is androidx.compose.foundation.shape.RoundedCornerShape
+                ) {
+                    lens(
+                        refractionHeight = lensHeight.toPx(),
+                        refractionAmount = lensAmount.toPx() * pressBoost,
+                        depthEffect = material.useSpherical,
+                        chromaticAberration = material.useChromaticAberration
+                    )
+                }
             },
             highlight = { highlight?.invoke() ?: defaultHighlight },
             innerShadow = { innerShadow?.invoke() ?: defaultInnerShadow },

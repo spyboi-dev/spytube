@@ -461,6 +461,36 @@ private fun DownloadCard(
     val isFailed = item.status == Status.FAILED || item.status == Status.CANCELLED || item.status == Status.UNKNOWN
     val isPaused = item.status == Status.PAUSED
 
+    // iOS swipe-to-delete: trailing swipe removes the download.
+    val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart) {
+                onRemove()
+            }
+            false
+        }
+    )
+    androidx.compose.material3.SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(SpyTubeRadius.lg)
+                    .background(colors.accentRed)
+                    .padding(end = SpyTubeSpacing.lg),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = null,
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -892,6 +922,7 @@ private fun DownloadCard(
                 }
             }
         }
+    }
     }
 }
 
