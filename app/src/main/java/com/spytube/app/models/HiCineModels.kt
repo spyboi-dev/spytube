@@ -12,7 +12,9 @@ data class HiCineDownloadLink(
     val size: String,         // e.g. "340MB", "1.2GB", "8.5GB"
     val description: String,  // Full release title
     val episodeNumber: Int? = null, // For series episodes
-    val source: String = "4KHDHub"  // "4KHDHub" or "NxSha"
+    val source: String = "4KHDHub",  // "4KHDHub", "NxSha" or "MovieBox"
+    // Provider headers the download worker must send (MovieBox UA).
+    val headers: HashMap<String, String> = HashMap()
 ) : Serializable
 
 typealias DownloadLink = HiCineDownloadLink

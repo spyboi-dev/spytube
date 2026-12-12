@@ -580,7 +580,8 @@ object MovieBoxClient {
             size = sizeLabel,
             description = "${cleanTitle(subject.title)} • MovieBox $quality $language",
             episodeNumber = if (ep > 0) ep else null,
-            source = "MovieBox"
+            source = "MovieBox",
+            headers = hashMapOf("User-Agent" to deviceProfile.userAgent)
         )
     }
 

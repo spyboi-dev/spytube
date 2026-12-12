@@ -317,6 +317,10 @@ object HiCineDownloadManager {
                     downloadReq.setHeader("Referer", embedUrl)
                     downloadReq.setHeader("Origin", "https://nxsha.space")
                 }
+                // Provider headers (MovieBox signed UA) win over defaults.
+                for ((name, value) in link.headers) {
+                    downloadReq.setHeader(name, value)
+                }
 
                 var newDownloadId = -1L
 
