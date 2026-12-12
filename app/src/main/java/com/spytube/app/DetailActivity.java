@@ -139,16 +139,16 @@ public class DetailActivity extends AppCompatActivity {
         }
         if (detailScroll != null && stickyHeaderBg != null) {
             final float fadeRange = dpToPx(180);
+            final android.widget.TextView inlineTitleView = findViewById(R.id.inline_title);
             detailScroll.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener)
                     (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
                         float alpha = Math.max(0f, Math.min(1f, scrollY / fadeRange));
                         stickyHeaderBg.setAlpha(alpha);
-                        android.widget.TextView inlineTitle = findViewById(R.id.inline_title);
-                        if (inlineTitle != null) {
-                            if (media != null && inlineTitle.getText().length() == 0) {
-                                inlineTitle.setText(media.getDisplayTitle());
+                        if (inlineTitleView != null) {
+                            if (media != null && inlineTitleView.getText().length() == 0) {
+                                inlineTitleView.setText(media.getDisplayTitle());
                             }
-                            inlineTitle.setAlpha(alpha);
+                            inlineTitleView.setAlpha(alpha);
                         }
                     });
         }
