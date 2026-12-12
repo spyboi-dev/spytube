@@ -92,7 +92,14 @@ try {
     const [expression, wait] = step.split('||')
     const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
     if (result.exceptionDetails) throw new Error(`step failed: ${result.exceptionDetails.text}`)
+    if (result.result?.value !== undefined) console.log('step:', JSON.stringify(result.result.value))
     await sleep(Number(wait || 1200))
+  }
+
+  const report = get('report')
+  if (report) {
+    const result = await send('Runtime.evaluate', { expression: report, awaitPromise: true, returnByValue: true })
+    console.log('report:', JSON.stringify(result.result?.value ?? result.exceptionDetails?.text ?? null))
   }
 
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })

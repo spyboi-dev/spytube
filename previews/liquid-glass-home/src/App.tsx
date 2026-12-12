@@ -1,25 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  ArrowLeft01Icon,
+  Bookmark02Icon,
   CheckmarkCircle02Icon,
   Menu01Icon,
-  PauseIcon,
   PlayIcon,
   PlusSignIcon,
   Search01Icon,
-  SkipBackIcon,
-  SkipForwardIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
 
-import {
-  GlassButton,
-  GlassButtonGroup,
-  GlassButtonGroupItem,
-  GlassCard,
-  GlassTabs,
-} from '@/components/liquid-glass'
+import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
 import { sweepFrom, sweepPage } from '@/components/liquid-glass/glass-sweep'
 import {
   GlassDialog,
@@ -43,6 +34,10 @@ import {
 } from '@/components/liquid-glass/glass-menu'
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
+import PlayerScreen from '@/components/PlayerScreen'
+import LiveView from '@/components/LiveView'
+import TabBar, { type View } from '@/components/TabBar'
+import type { Channel } from '@/lib/playback'
 
 import catalog from '@/data/catalog.json'
 
@@ -75,12 +70,25 @@ const data = catalog as unknown as {
 // The wave's four colours, from the back of it to its front: deep, vivid, light, pale.
 const RED = ['#7a0008', '#e50914', '#ff5f68', '#ffc4c8']
 
-const TABS = [
+const HOME_TABS = [
   { value: 'all', label: 'All' },
   { value: 'movies', label: 'Movies' },
   { value: 'series', label: 'Series' },
   { value: 'anime', label: 'Anime' },
 ]
+
+const MOVIE_TABS = [
+  { value: 'trending', label: 'Trending' },
+  { value: 'top10', label: 'Top 10' },
+  { value: 'rated', label: 'Top rated' },
+]
+
+const SERIES_TABS = [
+  { value: 'trending', label: 'Trending' },
+  { value: 'top10', label: 'Top 10' },
+]
+
+const WATCHLIST_KEY = 'spytube-preview-watchlist'
 
 const kind = (item: Item) => (item.media === 'tv' ? 'Series' : 'Movie')
 
@@ -97,7 +105,7 @@ function Logo() {
   )
 }
 
-function AccountMenu({ savedCount }: { savedCount: number }) {
+function AccountMenu({ savedCount, onOpenSaved }: { savedCount: number; onOpenSaved: () => void }) {
   const [quality, setQuality] = useState('auto')
   const [autoplay, setAutoplay] = useState(true)
 
@@ -109,12 +117,10 @@ function AccountMenu({ savedCount }: { savedCount: number }) {
       <GlassMenuContent align="end" className="min-w-60">
         <GlassMenuGroup>
           <GlassMenuLabel>Deepak</GlassMenuLabel>
-          <GlassMenuItem
-            onSelect={() => toast('Watchlist', { description: `${savedCount} ${savedCount === 1 ? 'title' : 'titles'} saved` })}
-          >
-            Watchlist
+          <GlassMenuItem onSelect={onOpenSaved}>
+            Watchlist{savedCount > 0 ? ` (${savedCount})` : ''}
           </GlassMenuItem>
-          <GlassMenuItem onSelect={() => toast.info('Downloads are not connected in this preview')}>
+          <GlassMenuItem onSelect={() => toast.info('Downloads live in the Android app')}>
             Downloads
           </GlassMenuItem>
         </GlassMenuGroup>
@@ -138,12 +144,26 @@ function AccountMenu({ savedCount }: { savedCount: number }) {
   )
 }
 
-function PosterCard({ item, onOpen, index }: { item: Item; onOpen: (item: Item) => void; index?: number }) {
+function PosterCard({
+  item,
+  onOpen,
+  index,
+  fill,
+}: {
+  item: Item
+  onOpen: (item: Item) => void
+  index?: number
+  fill?: boolean
+}) {
   return (
     <button
       type="button"
       onClick={() => onOpen(item)}
-      className="group w-[118px] shrink-0 snap-start text-left sm:w-[136px] lg:w-[152px]"
+      className={
+        fill
+          ? 'group w-full min-w-0 text-left'
+          : 'group w-[118px] shrink-0 snap-start text-left sm:w-[136px] lg:w-[152px]'
+      }
     >
       <span className="flex items-end gap-1.5">
         <span className="relative block flex-1 overflow-hidden rounded-xl bg-white/5 ring-1 ring-white/10">
@@ -174,28 +194,46 @@ function PosterCard({ item, onOpen, index }: { item: Item; onOpen: (item: Item) 
   )
 }
 
+function PosterGrid({ items, onOpen }: { items: Item[]; onOpen: (item: Item) => void }) {
+  return (
+    <div className="grid grid-cols-3 gap-x-3 gap-y-5 px-4 sm:grid-cols-4 sm:px-6 lg:grid-cols-6 lg:px-10">
+      {items.map((item) => (
+        <PosterCard key={`${item.media}-${item.id}`} item={item} onOpen={onOpen} fill />
+      ))}
+    </div>
+  )
+}
+
 function Row({
   title,
   items,
   numbered,
   onOpen,
+  onSeeAll,
 }: {
   title: string
   items: Item[]
   numbered?: boolean
   onOpen: (item: Item) => void
+  onSeeAll?: () => void
 }) {
   return (
     <section className="mt-8">
       <div className="flex items-end justify-between px-4 sm:px-6 lg:px-10">
         <h2 className="text-[17px] font-semibold tracking-[-0.01em]">{title}</h2>
-        <button type="button" className="text-[11.5px] font-medium text-white/50 hover:text-white/80">
-          See all
-        </button>
+        {onSeeAll && (
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="text-[11.5px] font-medium text-white/50 hover:text-white/80"
+          >
+            See all
+          </button>
+        )}
       </div>
       <div className="no-scrollbar mt-3 flex snap-x scroll-pl-4 gap-3 overflow-x-auto px-4 pb-1 sm:scroll-pl-6 sm:px-6 lg:scroll-pl-10 lg:px-10">
         {items.map((item, i) => (
-          <PosterCard key={item.id} item={item} index={numbered ? i : undefined} onOpen={onOpen} />
+          <PosterCard key={`${item.media}-${item.id}`} item={item} index={numbered ? i : undefined} onOpen={onOpen} />
         ))}
       </div>
     </section>
@@ -258,98 +296,60 @@ function ContinueRow({
   )
 }
 
-function PlayerScreen({ item, onClose }: { item: Item; onClose: () => void }) {
-  const [playing, setPlaying] = useState(true)
-  const [pos, setPos] = useState(26)
-  const total = 126
-  const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`
-
-  return (
-    <div className="relative isolate min-h-dvh overflow-hidden">
-      <div aria-hidden className="absolute inset-0 -z-10">
-        {item.backdrop && <img src={item.backdrop} alt="" className="h-full w-full scale-105 object-cover blur-[1px]" />}
-        <div className="absolute inset-0 bg-[#050510]/60" />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#050510] via-transparent to-[#050510]/80" />
-      </div>
-
-      <div className="flex min-h-dvh flex-col justify-between px-4 py-4 sm:px-6 lg:px-10">
-        <div>
-          <GlassButton aria-label="Back to home" className="w-12 px-0" icon={<HugeiconsIcon icon={ArrowLeft01Icon} />} onClick={onClose} />
-        </div>
-
-        <div className="mx-auto flex w-full max-w-xl flex-col items-center gap-5 text-center">
-          <div>
-            <p className="text-[10.5px] font-semibold tracking-[0.18em] text-white/50 uppercase">Now playing</p>
-            <h1 className="mt-2 text-[26px] font-extrabold tracking-[-0.02em] sm:text-4xl">{item.title}</h1>
-            <p className="mt-1 text-[12px] text-white/55">
-              {item.year} · {kind(item)}
-              {item.rating !== null ? ` · ${item.rating}` : ''}
-            </p>
-          </div>
-
-          <GlassButtonGroup aria-label="Transport" size="lg">
-            <GlassButtonGroupItem aria-label="Back 10 seconds" onClick={() => setPos((p) => Math.max(0, p - 8))}>
-              <HugeiconsIcon icon={SkipBackIcon} />
-            </GlassButtonGroupItem>
-            <GlassButtonGroupItem aria-label={playing ? 'Pause' : 'Play'} onClick={() => setPlaying((p) => !p)}>
-              <HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />
-            </GlassButtonGroupItem>
-            <GlassButtonGroupItem aria-label="Forward 10 seconds" onClick={() => setPos((p) => Math.min(100, p + 8))}>
-              <HugeiconsIcon icon={SkipForwardIcon} />
-            </GlassButtonGroupItem>
-          </GlassButtonGroup>
-
-          <div className="mx-auto w-full max-w-md">
-            <RangeSlider label="" value={pos} onChange={setPos} color="#e50914" showValue={false} />
-            <div className="mt-2 flex justify-between px-1 text-[11px] font-medium text-white/55 tabular-nums">
-              <span>{clock((total * pos) / 100)}</span>
-              <span>{clock(total)}</span>
-            </div>
-          </div>
-        </div>
-
-        <p className="mx-auto max-w-sm text-center text-[11px] leading-relaxed text-white/40">
-          Preview build. Playback, search and account are not connected.
-        </p>
-      </div>
-    </div>
-  )
-}
+type Playing = { kind: 'title'; item: Item } | { kind: 'channel'; channel: Channel }
 
 export default function App() {
+  const [view, setView] = useState<View>('home')
   const [tab, setTab] = useState('all')
+  const [movieTab, setMovieTab] = useState('trending')
+  const [seriesTab, setSeriesTab] = useState('trending')
   const [heroIndex, setHeroIndex] = useState(0)
   const [selected, setSelected] = useState<Item | null>(null)
-  const [nowPlaying, setNowPlaying] = useState<Item | null>(null)
-  const [saved, setSaved] = useState<number[]>([])
+  const [playing, setPlaying] = useState<Playing | null>(null)
+  const [saved, setSaved] = useState<Item[]>(() => {
+    try {
+      const raw = localStorage.getItem(WATCHLIST_KEY)
+      return raw ? (JSON.parse(raw) as Item[]) : []
+    } catch {
+      return []
+    }
+  })
   const [progress, setProgress] = useState<Record<number, number>>(() =>
     Object.fromEntries(data.continue.map((item) => [item.id, Math.round(item.progress * 100)])),
   )
 
-  const hero = data.hero[heroIndex] ?? data.hero[0]
+  useEffect(() => {
+    try {
+      localStorage.setItem(WATCHLIST_KEY, JSON.stringify(saved))
+    } catch {
+      /* private mode: the list just does not survive a reload */
+    }
+  }, [saved])
 
-  const startPlay = (item: Item) => {
-    setSelected(null)
-    setNowPlaying(item)
-  }
+  useEffect(() => {
+    window.scrollTo({ top: 0 })
+  }, [view])
+
+  const hero = data.hero[heroIndex] ?? data.hero[0]
+  const savedIds = useMemo(() => new Set(saved.map((item) => item.id)), [saved])
 
   // The one step that changes the whole screen turns the page behind a wave of colour.
   // Where the sweep cannot play (reduced motion, no WebGL2, no view transitions) the page just turns.
-  const openPlayer = (control: Element, item: Item) => {
+  const openPlayer = (control: Element | null, item: Item) => {
     const work = new Promise((done) => setTimeout(done, 500))
-    const change = () => startPlay(item)
-    if (!sweepPage({ ...sweepFrom(control), from: 'center', colors: RED, work, change })) work.then(change)
+    const change = () => setPlaying({ kind: 'title', item })
+    if (!control || !sweepPage({ ...sweepFrom(control), from: 'center', colors: RED, work, change })) work.then(change)
   }
 
   const toggleSaved = (item: Item) => {
-    const isSaved = saved.includes(item.id)
-    setSaved((prev) => (isSaved ? prev.filter((id) => id !== item.id) : [...prev, item.id]))
+    const isSaved = savedIds.has(item.id)
+    setSaved((prev) => (isSaved ? prev.filter((entry) => entry.id !== item.id) : [...prev, item]))
     if (isSaved) {
       toast('Removed from watchlist', { description: item.title })
     } else {
       toast.success('Saved to watchlist', {
         description: item.title,
-        action: { label: 'Undo', onAction: () => setSaved((prev) => prev.filter((id) => id !== item.id)) },
+        action: { label: 'Undo', onAction: () => setSaved((prev) => prev.filter((entry) => entry.id !== item.id)) },
       })
     }
   }
@@ -364,40 +364,57 @@ export default function App() {
     switch (tab) {
       case 'movies':
         return [
-          { title: 'Trending movies', items: data.trending },
-          { title: 'Top 10 movies this week', items: data.topMovies, numbered: true },
-          { title: 'Top rated movies', items: data.topRated },
+          { title: 'Trending movies', items: data.trending, view: 'movies' as View },
+          { title: 'Top 10 movies this week', items: data.topMovies, numbered: true, view: 'movies' as View },
+          { title: 'Top rated movies', items: data.topRated, view: 'movies' as View },
         ]
       case 'series':
         return [
-          { title: 'Trending series', items: data.trendingTv },
-          { title: 'Top 10 series this week', items: data.topShows, numbered: true },
+          { title: 'Trending series', items: data.trendingTv, view: 'series' as View },
+          { title: 'Top 10 series this week', items: data.topShows, numbered: true, view: 'series' as View },
         ]
       case 'anime':
         return [
-          { title: 'Anime', items: data.anime },
-          { title: 'Trending series', items: data.trendingTv },
+          { title: 'Anime', items: data.anime, view: 'series' as View },
+          { title: 'Trending series', items: data.trendingTv, view: 'series' as View },
         ]
       default:
         return [
-          { title: 'Trending now', items: data.trending },
-          { title: 'Top 10 movies this week', items: data.topMovies, numbered: true },
-          { title: 'Top 10 series this week', items: data.topShows, numbered: true },
-          { title: 'Top rated', items: data.topRated },
+          { title: 'Trending now', items: data.trending, view: 'movies' as View },
+          { title: 'Top 10 movies this week', items: data.topMovies, numbered: true, view: 'movies' as View },
+          { title: 'Top 10 series this week', items: data.topShows, numbered: true, view: 'series' as View },
+          { title: 'Top rated', items: data.topRated, view: 'movies' as View },
         ]
     }
   }, [tab])
 
-  if (nowPlaying) {
+  const movieItems = useMemo(() => {
+    if (movieTab === 'top10') return data.topMovies
+    if (movieTab === 'rated') return data.topRated
+    return data.trending
+  }, [movieTab])
+
+  const seriesItems = useMemo(() => (seriesTab === 'top10' ? data.topShows : data.trendingTv), [seriesTab])
+
+  if (playing) {
     return (
       <>
-        <PlayerScreen
-          item={nowPlaying}
-          onClose={() => {
-            setNowPlaying(null)
-            setHeroIndex(heroIndex)
-          }}
-        />
+        {playing.kind === 'title' ? (
+          <PlayerScreen
+            title={playing.item.title}
+            subtitle={`${playing.item.year} · ${kind(playing.item)}${playing.item.rating !== null ? ` · ${playing.item.rating}` : ''}`}
+            backdrop={playing.item.backdrop}
+            target={{ tmdbId: playing.item.id, title: playing.item.title, media: playing.item.media }}
+            onClose={() => setPlaying(null)}
+          />
+        ) : (
+          <PlayerScreen
+            title={playing.channel.name}
+            subtitle={`${playing.channel.group} · live channel`}
+            liveUrl={playing.channel.url}
+            onClose={() => setPlaying(null)}
+          />
+        )}
         <GlassToaster side="bottom" align="center" title="Updates" />
       </>
     )
@@ -414,105 +431,179 @@ export default function App() {
             icon={<HugeiconsIcon icon={Search01Icon} />}
             onClick={() => toast.info('Search is not connected in this preview')}
           />
-          <AccountMenu savedCount={saved.length} />
+          <AccountMenu savedCount={saved.length} onOpenSaved={() => setView('saved')} />
         </div>
       </header>
 
-      <section className="relative isolate flex h-[76svh] max-h-[720px] min-h-[520px] w-full items-end overflow-hidden">
-        <div aria-hidden className="absolute inset-0 -z-10">
-          {hero.backdrop && (
-            <img key={hero.id} src={hero.backdrop} alt="" className="hero-drift h-full w-full object-cover object-top" />
-          )}
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(to top, #050510 0%, #050510 16%, rgba(5,5,16,0.78) 44%, rgba(5,5,16,0.15) 72%, rgba(5,5,16,0) 88%)',
-            }}
-          />
-          <div
-            className="absolute inset-0"
-            style={{ background: 'linear-gradient(to right, rgba(5,5,16,0.9) 0%, rgba(5,5,16,0.35) 42%, rgba(5,5,16,0) 70%)' }}
-          />
-        </div>
+      {view === 'home' && (
+        <>
+          <section className="relative isolate flex h-[76svh] max-h-[720px] min-h-[520px] w-full items-end overflow-hidden">
+            <div aria-hidden className="absolute inset-0 -z-10">
+              {hero.backdrop && (
+                <img key={hero.id} src={hero.backdrop} alt="" className="hero-drift h-full w-full object-cover object-top" />
+              )}
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    'linear-gradient(to top, #050510 0%, #050510 16%, rgba(5,5,16,0.78) 44%, rgba(5,5,16,0.15) 72%, rgba(5,5,16,0) 88%)',
+                }}
+              />
+              <div
+                className="absolute inset-0"
+                style={{ background: 'linear-gradient(to right, rgba(5,5,16,0.9) 0%, rgba(5,5,16,0.35) 42%, rgba(5,5,16,0) 70%)' }}
+              />
+            </div>
 
-        <div className="relative w-full px-4 pb-7 sm:px-6 lg:px-10">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-            {hero.rating !== null && (
-              <span className="flex items-center gap-1 rounded-full bg-black/50 px-2 py-1 text-[#f5c451]">
-                <HugeiconsIcon icon={StarIcon} className="size-3" />
-                {hero.rating}
-              </span>
-            )}
-            <span className="rounded-full bg-black/45 px-2 py-1 text-white/85">{hero.year}</span>
-            <span className="rounded-full bg-black/45 px-2 py-1 text-white/85">{kind(hero)}</span>
-          </div>
+            <div className="relative w-full px-4 pb-7 sm:px-6 lg:px-10">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                {hero.rating !== null && (
+                  <span className="flex items-center gap-1 rounded-full bg-black/50 px-2 py-1 text-[#f5c451]">
+                    <HugeiconsIcon icon={StarIcon} className="size-3" />
+                    {hero.rating}
+                  </span>
+                )}
+                <span className="rounded-full bg-black/45 px-2 py-1 text-white/85">{hero.year}</span>
+                <span className="rounded-full bg-black/45 px-2 py-1 text-white/85">{kind(hero)}</span>
+              </div>
 
-          <h1 className="mt-3 max-w-2xl text-[34px] leading-[1.02] font-extrabold tracking-[-0.03em] drop-shadow-[0_2px_20px_rgba(0,0,0,0.55)] sm:text-5xl lg:text-6xl">
-            {hero.title}
-          </h1>
-          <p className="mt-3 line-clamp-3 max-w-xl text-[13px] leading-relaxed text-white/75 sm:text-sm">
-            {hero.overview}
-          </p>
+              <h1 className="mt-3 max-w-2xl text-[34px] leading-[1.02] font-extrabold tracking-[-0.03em] drop-shadow-[0_2px_20px_rgba(0,0,0,0.55)] sm:text-5xl lg:text-6xl">
+                {hero.title}
+              </h1>
+              <p className="mt-3 line-clamp-3 max-w-xl text-[13px] leading-relaxed text-white/75 sm:text-sm">
+                {hero.overview}
+              </p>
 
-          <div className="mt-5 flex items-center gap-2">
-            <GlassButton
-              size="lg"
-              material="tinted"
-              className="bg-[#e50914] text-white"
-              icon={<HugeiconsIcon icon={PlayIcon} />}
-              onClick={(event) => openPlayer(event.currentTarget, hero)}
-            >
-              Play
-            </GlassButton>
-            <GlassButton
-              size="lg"
-              icon={<HugeiconsIcon icon={saved.includes(hero.id) ? CheckmarkCircle02Icon : PlusSignIcon} />}
-              onClick={() => toggleSaved(hero)}
-            >
-              {saved.includes(hero.id) ? 'In watchlist' : 'Watchlist'}
-            </GlassButton>
-          </div>
+              <div className="mt-5 flex items-center gap-2">
+                <GlassButton
+                  size="lg"
+                  material="tinted"
+                  className="bg-[#e50914] text-white"
+                  icon={<HugeiconsIcon icon={PlayIcon} />}
+                  onClick={(event) => openPlayer(event.currentTarget, hero)}
+                >
+                  Play
+                </GlassButton>
+                <GlassButton
+                  size="lg"
+                  icon={<HugeiconsIcon icon={savedIds.has(hero.id) ? CheckmarkCircle02Icon : PlusSignIcon} />}
+                  onClick={() => toggleSaved(hero)}
+                >
+                  {savedIds.has(hero.id) ? 'In watchlist' : 'Watchlist'}
+                </GlassButton>
+              </div>
 
-          <div className="mt-6 flex items-center gap-1.5">
-            {data.hero.map((item, index) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setHeroIndex(index)}
-                aria-label={`Show ${item.title}`}
-                aria-current={index === heroIndex}
-                className={
-                  index === heroIndex
-                    ? 'h-1 w-6 rounded-full bg-[#e50914]'
-                    : 'h-1 w-2.5 rounded-full bg-white/35 hover:bg-white/60'
-                }
+              <div className="mt-6 flex items-center gap-1.5">
+                {data.hero.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setHeroIndex(index)}
+                    aria-label={`Show ${item.title}`}
+                    aria-current={index === heroIndex}
+                    className={
+                      index === heroIndex
+                        ? 'h-1 w-6 rounded-full bg-[#e50914]'
+                        : 'h-1 w-2.5 rounded-full bg-white/35 hover:bg-white/60'
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          </section>
+
+          <main className="relative z-10 pb-4">
+            <div className="px-4 pt-1 sm:px-6 lg:px-10">
+              <GlassTabs aria-label="Browse" value={tab} onValueChange={setTab} options={HOME_TABS} />
+            </div>
+
+            <ContinueRow
+              items={continueItems}
+              progress={progress}
+              onProgress={(id, value) => setProgress((prev) => ({ ...prev, [id]: value }))}
+              onOpen={setSelected}
+            />
+
+            {sections.map((section) => (
+              <Row
+                key={section.title}
+                title={section.title}
+                items={section.items}
+                numbered={section.numbered}
+                onOpen={setSelected}
+                onSeeAll={() => setView(section.view)}
               />
             ))}
+          </main>
+        </>
+      )}
+
+      {view === 'movies' && (
+        <main className="pb-28 pt-16">
+          <div className="flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-10">
+            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">Movies</h1>
+            <p className="text-[11px] text-white/45">{movieItems.length} titles</p>
           </div>
-        </div>
-      </section>
+          <div className="mt-4 px-4 sm:px-6 lg:px-10">
+            <GlassTabs aria-label="Movie lists" value={movieTab} onValueChange={setMovieTab} options={MOVIE_TABS} />
+          </div>
+          <div className="mt-5">
+            <PosterGrid items={movieItems} onOpen={setSelected} />
+          </div>
+        </main>
+      )}
 
-      <main className="relative z-10 pb-4">
-        <div className="px-4 pt-1 sm:px-6 lg:px-10">
-          <GlassTabs aria-label="Browse" value={tab} onValueChange={setTab} options={TABS} />
-        </div>
+      {view === 'series' && (
+        <main className="pb-28 pt-16">
+          <div className="flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-10">
+            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">Series</h1>
+            <p className="text-[11px] text-white/45">{seriesItems.length} shows</p>
+          </div>
+          <div className="mt-4 px-4 sm:px-6 lg:px-10">
+            <GlassTabs aria-label="Series lists" value={seriesTab} onValueChange={setSeriesTab} options={SERIES_TABS} />
+          </div>
+          <div className="mt-5">
+            <PosterGrid items={seriesItems} onOpen={setSelected} />
+          </div>
+        </main>
+      )}
 
-        <ContinueRow
-          items={continueItems}
-          progress={progress}
-          onProgress={(id, value) => setProgress((prev) => ({ ...prev, [id]: value }))}
-          onOpen={setSelected}
-        />
+      {view === 'live' && (
+        <main className="pb-28">
+          <LiveView onPlay={(channel) => setPlaying({ kind: 'channel', channel })} />
+        </main>
+      )}
 
-        {sections.map((section) => (
-          <Row key={section.title} title={section.title} items={section.items} numbered={section.numbered} onOpen={setSelected} />
-        ))}
-      </main>
+      {view === 'saved' && (
+        <main className="pb-28 pt-16">
+          <div className="flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-10">
+            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">Saved</h1>
+            <p className="text-[11px] text-white/45">{saved.length} titles</p>
+          </div>
+          {saved.length === 0 ? (
+            <div className="mt-6 px-4 sm:px-6 lg:px-10">
+              <GlassCard className="flex flex-col items-start gap-2 p-5">
+                <HugeiconsIcon icon={Bookmark02Icon} className="size-5 text-white/70" />
+                <p className="text-[14px] font-semibold">Nothing saved yet</p>
+                <p className="max-w-sm text-[12px] leading-relaxed text-white/60">
+                  Tap Watchlist on any title and it lands here. The list is kept in this browser.
+                </p>
+                <GlassButton size="sm" className="mt-1" onClick={() => setView('home')}>
+                  Browse titles
+                </GlassButton>
+              </GlassCard>
+            </div>
+          ) : (
+            <div className="mt-5">
+              <PosterGrid items={saved} onOpen={setSelected} />
+            </div>
+          )}
+        </main>
+      )}
 
-      <footer className="mt-10 border-t border-white/5 px-4 py-6 text-[11px] leading-relaxed text-white/35 sm:px-6 lg:px-10">
-        Preview of the SPYTube home screen built with Liquid Glass UI (bilalgursen/liquid-glass, MIT). Not the live site.
-        Titles and posters from TMDB.
+      <footer className="mt-10 border-t border-white/5 px-4 py-6 pb-28 text-[11px] leading-relaxed text-white/35 sm:px-6 lg:px-10">
+        Preview of the SPYTube home screen built with Liquid Glass UI (bilalgursen/liquid-glass, MIT). Streams come from
+        spytube.in/api/streams, the same API the live site uses. Not the live site. Titles and posters from TMDB.
       </footer>
 
       <GlassDialog
@@ -537,15 +628,26 @@ export default function App() {
               </div>
               <GlassDialogFooter>
                 <GlassDialogClose>Close</GlassDialogClose>
-                <GlassDialogClose variant="solid" onClick={() => startPlay(selected)}>
+                <GlassButton
+                  size="sm"
+                  material="tinted"
+                  className="bg-[#e50914] text-white"
+                  icon={<HugeiconsIcon icon={PlayIcon} />}
+                  onClick={() => {
+                    const item = selected
+                    setSelected(null)
+                    setPlaying({ kind: 'title', item })
+                  }}
+                >
                   Play
-                </GlassDialogClose>
+                </GlassButton>
               </GlassDialogFooter>
             </>
           )}
         </GlassDialogContent>
       </GlassDialog>
 
+      <TabBar value={view} onChange={setView} />
       <GlassToaster side="bottom" align="center" title="Updates" />
     </div>
   )
