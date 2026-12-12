@@ -47,6 +47,7 @@ import com.spytube.app.ui.theme.pressableScale
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
+import kotlinx.coroutines.launch
 
 
 @Composable
@@ -222,6 +223,20 @@ fun MainScreen(
                 .safeLayerBackdrop(backdrop as LayerBackdrop)
                 .background(themeColors.bgGradient)
         ) {
+            var refreshing by remember { mutableStateOf(false) }
+            val refreshScope = androidx.compose.runtime.rememberCoroutineScope()
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    reloadKey++
+                    refreshScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                        kotlinx.coroutines.delay(900)
+                        refreshing = false
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -378,6 +393,7 @@ fun MainScreen(
                         ContentFaceRow(row = remainingRows[index], onMediaClick = onMediaClick)
                     }
                 }
+            }
             }
         }
     }
