@@ -372,7 +372,7 @@ private fun IosLiquidGlassBar(
 
     Row(
         modifier = modifier
-            .height(GlassFloatingNavSpec.BarHeightDp.dp)
+            .height((GlassFloatingNavSpec.BarHeightDp - 8f * minimizeProgress).dp)
             .graphicsLayer {
                 alpha = enterProgress.coerceIn(0f, 1f)
                 translationY = (1f - enterProgress) * 24.dp.toPx()
@@ -455,11 +455,16 @@ private fun IosLiquidGlassBar(
                 }
         ) {
             val tabsCount = allItems.size.coerceAtLeast(1)
-            val tabWidth = maxWidth / tabsCount
-            // Minimized capsule is narrow: droplet must shrink with it,
-            // never keep a fixed minimum that escapes the pill.
-            val dropletWidth = (tabWidth - 10.dp).coerceAtLeast(0.dp)
-            val dropletX = (tabWidth * animatedTabPosition + (tabWidth - dropletWidth) / 2)
+            // Slot widths follow the Row weights: selected keeps weight 1,
+            // others fade to 0.01 as minimizeProgress goes 0 to 1. Droplet
+            // tracks the selected slot, filling the minimized capsule.
+            val otherWeight = (1f - minimizeProgress).coerceAtLeast(0.01f)
+            val totalWeight = 1f + (tabsCount - 1) * otherWeight
+            val selectedSlotWidth = maxWidth * (1f / totalWeight)
+            val otherSlotWidth = maxWidth * (otherWeight / totalWeight)
+            val dropletWidth = (selectedSlotWidth - 10.dp).coerceAtLeast(0.dp)
+            val slotsBefore = animatedTabPosition
+            val dropletX = (otherSlotWidth * slotsBefore + (selectedSlotWidth - dropletWidth) / 2)
                 .coerceIn(0.dp, (maxWidth - dropletWidth).coerceAtLeast(0.dp))
             val stretch = (abs(velocity) * 0.60f).coerceIn(0f, 0.24f)
             // Liquid morph: the droplet widens while travelling between
@@ -472,7 +477,7 @@ private fun IosLiquidGlassBar(
                 modifier = Modifier
                     .offset(x = dropletX)
                     .align(Alignment.CenterStart)
-                    .size(width = dropletWidth, height = GlassFloatingNavSpec.ActivePillHeightDp.dp)
+                    .size(width = dropletWidth, height = (GlassFloatingNavSpec.ActivePillHeightDp - 6f * minimizeProgress).dp)
                     .alpha(dropletActive)
                     .graphicsLayer {
                         scaleX = (1f + stretch) * morphScaleX * (1f + 0.05f * dropletPress)
@@ -514,6 +519,11 @@ private fun IosLiquidGlassBar(
                             // capsule minimizes, selected stays centered.
                             .weight(if (item.isSelected) 1f else (1f - minimizeProgress).coerceAtLeast(0.01f))
                             .alpha(if (item.isSelected) 1f else 1f - minimizeProgress)
+                            .graphicsLayer {
+                                val sc = if (item.isSelected) 1f else 1f - 0.25f * minimizeProgress
+                                scaleX = sc
+                                scaleY = sc
+                            }
                     )
                 }
             }

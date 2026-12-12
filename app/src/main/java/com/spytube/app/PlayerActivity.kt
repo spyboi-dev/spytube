@@ -2110,7 +2110,7 @@ fun NetflixPlayerScreen(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = lastStreamTitle,
                         color = Color.White.copy(0.7f),
@@ -2524,7 +2524,7 @@ fun NetflixPlayerScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .padding(start = 28.dp),
+                        .padding(start = 36.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
@@ -2537,7 +2537,7 @@ fun NetflixPlayerScreen(
                     Box(
                         modifier = Modifier
                             .width(3.dp)
-                            .height(125.dp)
+                            .height(90.dp)
                             .background(Color.White.copy(0.30f), RoundedCornerShape(2.dp)),
                         contentAlignment = Alignment.BottomCenter
                     ) {
@@ -2719,7 +2719,7 @@ fun NetflixPlayerScreen(
                             )
                         )
                         .navigationBarsPadding()
-                        .padding(start = 40.dp, end = 40.dp, top = 2.dp, bottom = 18.dp)
+                        .padding(start = 56.dp, end = 56.dp, top = 2.dp, bottom = 12.dp)
                 ) {
                     // Scrub bar row matching reference image: [ Sleek Progress Bar ]  [ 1:36:54 ]
                     var isScrubbing by remember { mutableStateOf(false) }
@@ -2743,7 +2743,7 @@ fun NetflixPlayerScreen(
                         BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(28.dp)
                                 .semantics {
                                     contentDescription = "Seek"
                                     progressBarRangeInfo = ProgressBarRangeInfo(progressFraction, 0f..1f)
@@ -2878,7 +2878,7 @@ fun NetflixPlayerScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(2.dp))
 
                     // Netflix Reference Bottom Action Bar: Centered in the middle horizontally
                     Row(
