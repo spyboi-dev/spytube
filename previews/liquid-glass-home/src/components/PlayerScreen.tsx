@@ -51,6 +51,8 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
   const [attempt, setAttempt] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [playFailed, setPlayFailed] = useState(false)
+  const [blocked, setBlocked] = useState(false)
+  const [sourceFailed, setSourceFailed] = useState(false)
   const [buffering, setBuffering] = useState(true)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -78,12 +80,19 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
     return () => controller.abort()
   }, [target, attempt])
 
+  const refuse = useCallback((error: unknown) => {
+    const name = error instanceof DOMException ? error.name : ''
+    if (name === 'NotAllowedError') setBlocked(true)
+    else setPlayFailed(true)
+  }, [])
+
   const nextSource = useCallback(() => {
     setCursor((current) => {
       if (!queue || current + 1 >= queue.length) return current
       return current + 1
     })
     setPlayFailed(false)
+    setSourceFailed(true)
   }, [queue])
 
   // Wire one source at a time. A fatal hls.js error or a media error moves to the next source.
@@ -96,6 +105,8 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
     wantPlay.current = true
     setBuffering(true)
     setPlayFailed(false)
+    setBlocked(false)
+    setSourceFailed(false)
 
     const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
 
@@ -116,7 +127,7 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
     }
 
     const attemptPlay = () => {
-      video.play().catch(() => setPlayFailed(true))
+      video.play().catch(refuse)
     }
     if (video.readyState >= 2) attemptPlay()
 
@@ -126,7 +137,7 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
       video.removeAttribute('src')
       video.load()
     }
-  }, [source?.url, nextSource])
+  }, [source?.url, nextSource, refuse])
 
   const seek = (percent: number) => {
     const video = videoRef.current
@@ -136,7 +147,7 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
   }
 
   const percent = duration > 0 ? (time / duration) * 100 : 0
-  const exhausted = queue !== null && queue.length > 0 && cursor >= queue.length - 1 && playFailed
+  const exhausted = queue !== null && queue.length > 0 && cursor >= queue.length - 1 && sourceFailed
   const noStreams = queue !== null && queue.length === 0
   const retry = () => {
     setCursor(0)
@@ -162,7 +173,7 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
         onDurationChange={(event) => setDuration(event.currentTarget.duration)}
         onCanPlay={(event) => {
           const video = event.currentTarget
-          if (wantPlay.current && video.paused) video.play().catch(() => setPlayFailed(true))
+          if (wantPlay.current && video.paused) video.play().catch(refuse)
         }}
         onPlaying={() => {
           setPlaying(true)
@@ -242,7 +253,8 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
                       if (!video) return
                       if (video.paused) {
                         wantPlay.current = true
-                        video.play().catch(() => setPlayFailed(true))
+                        setBlocked(false)
+                        video.play().catch(refuse)
                       } else {
                         video.pause()
                       }
@@ -290,7 +302,28 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
             </>
           )}
 
-          {(noStreams || exhausted || playFailed || loadError) && (
+          {blocked && (
+            <div className="mt-5">
+              <GlassButton
+                size="lg"
+                material="tinted"
+                className="bg-[#e50914] text-white"
+                icon={<HugeiconsIcon icon={PlayIcon} />}
+                onClick={() => {
+                  const video = videoRef.current
+                  if (!video) return
+                  wantPlay.current = true
+                  setBlocked(false)
+                  video.play().catch(refuse)
+                }}
+              >
+                Tap to play
+              </GlassButton>
+              <p className="mt-2 text-[11.5px] text-white/55">The browser blocks sound until you press play.</p>
+            </div>
+          )}
+
+          {(noStreams || exhausted || (playFailed && !blocked) || loadError) && (
             <div className="mt-5 rounded-2xl border border-white/12 bg-black/45 p-4 backdrop-blur-xl">
               <p className="text-[13px] font-semibold">
                 {noStreams ? 'No stream came back for this title' : 'Playback stopped'}
@@ -315,12 +348,6 @@ export default function PlayerScreen({ title, subtitle, backdrop, target, liveUr
                 </GlassButton>
               </div>
             </div>
-          )}
-
-          {playFailed && !exhausted && (
-            <p className="mt-3 text-[11.5px] text-white/55">
-              The browser blocked autoplay. Tap play.
-            </p>
           )}
 
           {source && (
