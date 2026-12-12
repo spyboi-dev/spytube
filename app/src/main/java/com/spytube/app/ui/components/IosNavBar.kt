@@ -86,19 +86,23 @@ fun IosInlineNavBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
                 .then(
                     if (backdrop != null) {
                         Modifier.safeGlass(
                             backdrop = backdrop,
-                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                             material = GlassMaterial.Thin,
                             blurRadius = 20.dp
                         )
                     } else {
-                        Modifier.background(colors.glassSurface)
+                        Modifier.background(
+                            colors.glassSurface,
+                            androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+                        )
                     }
                 )
-                .windowInsetsPadding(WindowInsets.statusBars)
         ) {
             Row(
                 modifier = Modifier

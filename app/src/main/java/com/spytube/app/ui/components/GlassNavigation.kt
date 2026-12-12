@@ -372,7 +372,7 @@ private fun IosLiquidGlassBar(
 
     Row(
         modifier = modifier
-            .height((GlassFloatingNavSpec.BarHeightDp - 16f * minimizeProgress).dp)
+            .height((GlassFloatingNavSpec.BarHeightDp - 20f * minimizeProgress).dp)
             .graphicsLayer {
                 alpha = enterProgress.coerceIn(0f, 1f)
                 translationY = (1f - enterProgress) * 24.dp.toPx()
@@ -406,10 +406,10 @@ private fun IosLiquidGlassBar(
                         vibrancy()
                         blur(GlassFloatingNavSpec.BackdropBlurRadiusDp.dp.toPx())
                         lens(
-                            refractionHeight = GlassFloatingNavSpec.LensHeightDp.dp.toPx(),
-                            refractionAmount = GlassFloatingNavSpec.LensAmountDp.dp.toPx(),
+                            refractionHeight = (GlassFloatingNavSpec.LensHeightDp - 8f * minimizeProgress).dp.toPx(),
+                            refractionAmount = (GlassFloatingNavSpec.LensAmountDp - 14f * minimizeProgress).dp.toPx(),
                             depthEffect = true,
-                            chromaticAberration = true
+                            chromaticAberration = minimizeProgress < 0.5f
                         )
                     },
                     highlight = { Highlight.Default },
@@ -478,7 +478,7 @@ private fun IosLiquidGlassBar(
                     .offset(x = dropletX)
                     .align(Alignment.CenterStart)
                     .size(width = dropletWidth, height = (GlassFloatingNavSpec.ActivePillHeightDp - 12f * minimizeProgress).dp)
-                    .alpha(dropletActive)
+                    .alpha(dropletActive * (1f - minimizeProgress))
                     .graphicsLayer {
                         scaleX = (1f + stretch) * morphScaleX * (1f + 0.05f * dropletPress)
                         scaleY = (1f + 0.10f * dropletPress) * (1f - transit * 0.05f)
@@ -665,7 +665,7 @@ private fun FloatingGlassTabItem(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxHeight().padding(bottom = 3.dp)
+            modifier = Modifier.fillMaxHeight().padding(bottom = (3f * labelAlpha).dp)
         ) {
             Box(
                 modifier = Modifier.size(22.dp),
